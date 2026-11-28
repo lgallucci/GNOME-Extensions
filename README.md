@@ -13,6 +13,11 @@ private window metadata; other desktop configurations may behave differently.
 
 The extension currently targets GNOME Shell 46 (Zorin OS 18). It appears in
 the upper-right corner of the primary monitor and updates every 15 minutes.
+It sends a GNOME desktop notification when rain or snow is forecast to start
+within the next hour, but not for continuing precipitation. Alerts use
+Open-Meteo's 15-minute precipitation forecast and current conditions; timing
+is approximate and forecast accuracy and resolution vary by location. Each
+precipitation episode is alerted once while the extension is running.
 The hourly forecast shows the previous hour, the current hour, and the next
 four hours, using the configured location's local time and temperature unit.
 Today's local sunrise and sunset are shown with the current weather details.

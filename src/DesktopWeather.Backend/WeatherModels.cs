@@ -21,12 +21,17 @@ internal sealed record HourlyConditions(string Time, double Temperature, int Wea
 internal sealed record DailyConditions(
     string Date, string Sunrise, string Sunset, double High, double Low, int WeatherCode, double WindSpeedMax);
 
+internal sealed record PrecipitationPeriod(long StartTime, bool Rain, bool Snow);
+
+internal sealed record PrecipitationForecast(bool IsPrecipitating, IReadOnlyList<PrecipitationPeriod> Periods);
+
 internal sealed record WeatherForecast(
     CurrentConditions Current,
     string Sunrise,
     string Sunset,
     IReadOnlyList<HourlyConditions> Hourly,
-    IReadOnlyList<DailyConditions> Daily);
+    IReadOnlyList<DailyConditions> Daily,
+    PrecipitationForecast Precipitation);
 
 internal sealed record WidgetHourlyForecast(
     string Time, double Temperature, string Conditions, int WeatherCode, bool IsDay, double WindSpeed);
@@ -50,4 +55,5 @@ internal sealed record WidgetWeather(
     string Sunrise,
     string Sunset,
     IReadOnlyList<WidgetHourlyForecast> Hourly,
-    IReadOnlyList<WidgetDailyForecast> Daily);
+    IReadOnlyList<WidgetDailyForecast> Daily,
+    PrecipitationForecast Precipitation);

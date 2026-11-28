@@ -39,8 +39,9 @@ internal sealed class OpenMeteoClient
         var latitude = location.Latitude.ToString(CultureInfo.InvariantCulture);
         var longitude = location.Longitude.ToString(CultureInfo.InvariantCulture);
         var weatherUrl = $"https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}"
-            + $"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day"
+            + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day,rain,showers,snowfall"
             + "&hourly=temperature_2m,weather_code,is_day,wind_speed_10m"
+            + "&minutely_15=rain,showers,snowfall"
             + "&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset"
             + "&timezone=auto&timeformat=unixtime&past_days=1&forecast_days=8"
             + $"&temperature_unit={unit}&wind_speed_unit={(unit == "fahrenheit" ? "mph" : "kmh")}";
@@ -66,8 +67,58 @@ internal sealed class OpenMeteoClient
         var timezone = GetTimezone(response!);
         var (sunrise, sunset) = SelectSunriseAndSunset(response!, now, timezone);
         return new WeatherForecast(conditions, sunrise, sunset,
-            SelectHourlyForecast(response!, now, timezone), SelectDailyForecast(response!, now, timezone));
+            SelectHourlyForecast(response!, now, timezone), SelectDailyForecast(response!, now, timezone),
+            SelectPrecipitationForecast(response!, now));
     }
+
+    private static PrecipitationForecast SelectPrecipitationForecast(ForecastResponse response, DateTimeOffset now)
+    {
+        var current = response.Current!;
+        var forecast = response.Minutely15
+            ?? throw new InvalidDataException("Weather response is missing 15-minute precipitation forecast.");
+        if (!ValidPrecipitation(current.Rain) || !ValidPrecipitation(current.Showers) ||
+            !ValidPrecipitation(current.Snowfall) || current.Time is null ||
+            forecast.Time is null || forecast.Rain is null || forecast.Showers is null || forecast.Snowfall is null ||
+            forecast.Time.Length != forecast.Rain.Length || forecast.Time.Length != forecast.Showers.Length ||
+            forecast.Time.Length != forecast.Snowfall.Length)
+            throw new InvalidDataException("Precipitation forecast is missing required measurements.");
+
+        var nowSeconds = now.ToUnixTimeSeconds();
+        var currentIndex = Array.FindLastIndex(forecast.Time, time => time <= nowSeconds);
+        if (currentIndex < 0 || currentIndex + 5 >= forecast.Time.Length ||
+            (forecast.Time[currentIndex] != current.Time && forecast.Time[currentIndex] - current.Time != 900) ||
+            nowSeconds - forecast.Time[currentIndex] >= 900)
+            throw new InvalidDataException("Precipitation forecast does not cover the next hour.");
+
+        var isPrecipitating = current.Rain > 0 || current.Showers > 0 || current.Snowfall > 0;
+        if (forecast.Time[currentIndex] != current.Time)
+        {
+            if (!ValidPrecipitation(forecast.Rain[currentIndex]) ||
+                !ValidPrecipitation(forecast.Showers[currentIndex]) ||
+                !ValidPrecipitation(forecast.Snowfall[currentIndex]))
+                throw new InvalidDataException("Precipitation forecast is missing required measurements.");
+            isPrecipitating = forecast.Rain[currentIndex] > 0 ||
+                forecast.Showers[currentIndex] > 0 || forecast.Snowfall[currentIndex] > 0;
+        }
+
+        var periods = new List<PrecipitationPeriod>(5);
+        for (var index = currentIndex + 1; index <= currentIndex + 5; index++)
+        {
+            if (forecast.Time[index] - forecast.Time[index - 1] != 900 ||
+                !ValidPrecipitation(forecast.Rain[index]) || !ValidPrecipitation(forecast.Showers[index]) ||
+                !ValidPrecipitation(forecast.Snowfall[index]))
+                throw new InvalidDataException("Precipitation forecast is missing required measurements.");
+
+            // Open-Meteo's precipitation sums cover the 15 minutes preceding each timestamp.
+            periods.Add(new PrecipitationPeriod(forecast.Time[index] - 900,
+                forecast.Rain[index] > 0 || forecast.Showers[index] > 0, forecast.Snowfall[index] > 0));
+        }
+
+        return new PrecipitationForecast(isPrecipitating, periods);
+    }
+
+    private static bool ValidPrecipitation(double? value) =>
+        value is >= 0 && double.IsFinite(value.Value);
 
     private static TimeZoneInfo GetTimezone(ForecastResponse response)
     {
@@ -134,15 +185,18 @@ internal sealed class OpenMeteoClient
         // Open-Meteo's daily Unix timestamps use the response's fixed UTC offset.
         var dates = daily.Time.Select(time => DateOnly.FromDateTime(
             DateTimeOffset.FromUnixTimeSeconds(time).AddSeconds(response.UtcOffsetSeconds.Value).UtcDateTime)).ToArray();
-        var tomorrow = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, timezone).DateTime).AddDays(1);
-        var startIndex = Array.IndexOf(dates, tomorrow);
+        var localNow = TimeZoneInfo.ConvertTime(now, timezone);
+        var firstForecastDate = DateOnly.FromDateTime(localNow.DateTime);
+        if (localNow.Hour >= 6)
+            firstForecastDate = firstForecastDate.AddDays(1);
+        var startIndex = Array.IndexOf(dates, firstForecastDate);
         if (startIndex < 0 || startIndex + 5 >= dates.Length)
             throw new InvalidDataException("Daily forecast does not cover the requested days.");
 
         var result = new List<DailyConditions>(6);
         for (var index = startIndex; index < startIndex + 6; index++)
         {
-            if (dates[index] != tomorrow.AddDays(index - startIndex) ||
+            if (dates[index] != firstForecastDate.AddDays(index - startIndex) ||
                 daily.High[index] is null || daily.Low[index] is null || daily.WeatherCode[index] is null ||
                 daily.WindSpeedMax[index] is null || daily.Sunrise[index] is not long sunrise ||
                 daily.Sunset[index] is not long sunset)
@@ -208,8 +262,15 @@ internal sealed class OpenMeteoClient
         CurrentWeatherResponse? Current,
         HourlyWeatherResponse? Hourly,
         DailyWeatherResponse? Daily,
+        [property: JsonPropertyName("minutely_15")] MinutelyWeatherResponse? Minutely15,
         string? Timezone,
         [property: JsonPropertyName("utc_offset_seconds")] int? UtcOffsetSeconds);
+
+    private sealed record MinutelyWeatherResponse(
+        long[]? Time,
+        [property: JsonPropertyName("rain")] double?[]? Rain,
+        [property: JsonPropertyName("showers")] double?[]? Showers,
+        [property: JsonPropertyName("snowfall")] double?[]? Snowfall);
 
     private sealed record HourlyWeatherResponse(
         long[]? Time,
@@ -228,11 +289,15 @@ internal sealed class OpenMeteoClient
         [property: JsonPropertyName("sunset")] long?[]? Sunset);
 
     private sealed record CurrentWeatherResponse(
+        long? Time,
         [property: JsonPropertyName("temperature_2m")] double? Temperature,
         [property: JsonPropertyName("apparent_temperature")] double? FeelsLike,
         [property: JsonPropertyName("relative_humidity_2m")] int? Humidity,
         [property: JsonPropertyName("wind_speed_10m")] double? WindSpeed,
         [property: JsonPropertyName("wind_direction_10m")] int? WindDirection,
         [property: JsonPropertyName("weather_code")] int? WeatherCode,
-        [property: JsonPropertyName("is_day")] int? IsDay);
+        [property: JsonPropertyName("is_day")] int? IsDay,
+        [property: JsonPropertyName("rain")] double? Rain,
+        [property: JsonPropertyName("showers")] double? Showers,
+        [property: JsonPropertyName("snowfall")] double? Snowfall);
 }

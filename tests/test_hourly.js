@@ -249,4 +249,43 @@ assert(widget._daily.visible && widget._daily.children.length === 6 && dailyTarg
 widget._setForecastMode('hourly');
 assert(widget._hourly.visible && !widget._daily.visible && widget._hourlyTab.style_class.includes('selected'),
     'Hourly tab did not switch views');
+
+const notifications = [];
+widget._notifyAlert = (title, body) => notifications.push({title, body});
+const now = 100000;
+const forecast = (wet, values, start = now) => ({
+    isPrecipitating: wet,
+    periods: values.map((value, i) => ({
+        startTime: start + i * 900,
+        rain: value.includes('r'),
+        snow: value.includes('s'),
+    })),
+});
+widget._checkPrecipitationAlert('City', forecast(true, ['r', 'r', 'r', 'r', 'r']), now);
+assert(notifications.length === 0, 'Continuing rain must not cause an alert');
+widget._checkPrecipitationAlert('City', forecast(false, ['', '', '', '', 'r']), now);
+assert(notifications.length === 1 && notifications[0].title === 'Rain expected',
+    'Rain starting exactly one hour away must alert');
+widget._checkPrecipitationAlert('City', forecast(false, ['', '', '', 'r', 'r']), now);
+assert(notifications.length === 1, 'Forecast timing changes must not repeat an alert');
+widget._checkPrecipitationAlert('City', forecast(true, ['r', 'r', 'r', 'r', 'r']), now);
+widget._checkPrecipitationAlert('City', forecast(true, ['r', 'r', 'r', 'r', 'r']), now);
+assert(notifications.length === 1, 'Rain continuing after an alert must not alert again');
+widget._checkPrecipitationAlert('City', forecast(false, ['', 's', 's', '', '']), now);
+assert(notifications.length === 2 && notifications[1].title === 'Snow expected',
+    'Snow starting after precipitation stops must alert');
+widget._checkPrecipitationAlert('Another City', forecast(false, ['rs', 'rs', '', '', '']), now);
+assert(notifications.length === 3 && notifications[2].title === 'Rain and snow expected' &&
+    notifications[2].body.includes('Another City'), 'A new location must receive its own mixed precipitation alert');
+widget._checkPrecipitationAlert('Dry City', forecast(false, ['', '', '', '', 'r'], now + 1), now);
+assert(notifications.length === 3, 'Precipitation starting beyond one hour must not alert');
+widget._checkPrecipitationAlert('Wet City', forecast(true, ['r', '', 's', 's', '']), now);
+assert(notifications.length === 4 && notifications[3].title === 'Snow expected',
+    'A new precipitation episode after a forecast dry spell must alert');
+widget._checkPrecipitationAlert('Wet City', forecast(false, ['', 's', 's', '', '']), now);
+assert(notifications.length === 4, 'A dry spell before an already-alerted start must not repeat the alert');
+widget._checkPrecipitationAlert('Cancelled City', forecast(false, ['', 'r', 'r', '', '']), now);
+widget._checkPrecipitationAlert('Cancelled City', forecast(false, ['', '', '', '', '']), now);
+widget._checkPrecipitationAlert('Cancelled City', forecast(false, ['', 'r', 'r', '', '']), now);
+assert(notifications.length === 6, 'A cancelled and later reappearing forecast must alert again');
 print('Forecast widget checks passed');

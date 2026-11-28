@@ -15,6 +15,8 @@ export default class DesktopWeatherExtension extends Extension {
     enable() {
         this._enabled = true;
         this._hasWeather = false;
+        this._precipitationAlert = null;
+        this._precipitationLocation = null;
         this._colorIcons = false;
         try {
             this._colorIcons = this._loadSettings().colorIcons;
@@ -465,6 +467,15 @@ export default class DesktopWeatherExtension extends Extension {
                     if (!Number.isInteger(weather.windDirection) ||
                         weather.windDirection < 0 || weather.windDirection > 360)
                         throw new Error('Backend returned invalid wind direction');
+                    const precipitation = weather.precipitation;
+                    if (typeof weather.location !== 'string' ||
+                        typeof precipitation?.isPrecipitating !== 'boolean' ||
+                        !Array.isArray(precipitation.periods) || precipitation.periods.length !== 5 ||
+                        precipitation.periods.some((period, index) =>
+                            !Number.isSafeInteger(period?.startTime) ||
+                            typeof period.rain !== 'boolean' || typeof period.snow !== 'boolean' ||
+                            (index > 0 && period.startTime - precipitation.periods[index - 1].startTime !== 900)))
+                        throw new Error('Backend returned an invalid precipitation forecast');
                     this._location.text = weather.location;
                     this._temperature.text = `${Math.round(weather.temperature)}°${weather.temperatureUnit}`;
                     this._conditions.text = weather.conditions;
@@ -482,6 +493,7 @@ export default class DesktopWeatherExtension extends Extension {
                     this._status.text = 'Open-Meteo · Updated ' +
                         GLib.DateTime.new_now_local().format('%I:%M %p');
                     this._hasWeather = true;
+                    this._checkPrecipitationAlert(weather.location, precipitation);
                 } catch (error) {
                     if (this._enabled && this._process === process)
                         this._showError(error);
@@ -493,6 +505,45 @@ export default class DesktopWeatherExtension extends Extension {
         } catch (error) {
             this._showError(error);
         }
+    }
+
+    _checkPrecipitationAlert(location, forecast, now = Date.now() / 1000) {
+        if (this._precipitationLocation !== location) {
+            this._precipitationLocation = location;
+            this._precipitationAlert = null;
+        }
+
+        const wet = forecast.isPrecipitating;
+        const periods = forecast.periods.filter(period => period.startTime <= now + 3600 &&
+            period.startTime + 900 > now);
+        let alert = this._precipitationAlert;
+        if (alert) {
+            if (!wet && alert.sawWet)
+                alert = null;
+            else if (!wet)
+                alert.sawDry = true;
+            else if (alert.sawDry)
+                alert.sawWet = true;
+            if (!wet && !periods.some(period => period.rain || period.snow))
+                alert = null;
+        }
+        this._precipitationAlert = alert;
+
+        let previousWet = wet;
+        for (const period of periods) {
+            const periodWet = period.rain || period.snow;
+            if (!previousWet && periodWet && !alert) {
+                const kind = period.rain && period.snow ? 'Rain and snow' : period.snow ? 'Snow' : 'Rain';
+                this._notifyAlert(`${kind} expected`, `${kind} may start in ${location} within the next hour.`);
+                this._precipitationAlert = {sawDry: !wet, sawWet: false};
+                break;
+            }
+            previousWet = periodWet;
+        }
+    }
+
+    _notifyAlert(title, body) {
+        Main.notify(title, body);
     }
 
     _updateHourly(hours, windUnit) {

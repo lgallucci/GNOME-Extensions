@@ -12,18 +12,30 @@ await CheckForecastAsync(
     new DateTimeOffset(2026, 11, 1, 7, 30, 0, TimeSpan.Zero),
     new DateTimeOffset(2026, 11, 1, 6, 0, 0, TimeSpan.Zero),
     ["01:00", "01:00", "02:00", "03:00", "04:00", "05:00"]);
+await CheckForecastAsync(
+    "UTC",
+    new DateTimeOffset(2026, 1, 1, 5, 30, 0, TimeSpan.Zero),
+    new DateTimeOffset(2026, 1, 1, 4, 30, 0, TimeSpan.Zero),
+    ["04:30", "05:30", "06:30", "07:30", "08:30", "09:30"]);
+await CheckForecastAsync(
+    "UTC",
+    new DateTimeOffset(2026, 1, 1, 6, 0, 0, TimeSpan.Zero),
+    new DateTimeOffset(2026, 1, 1, 5, 0, 0, TimeSpan.Zero),
+    ["05:00", "06:00", "07:00", "08:00", "09:00", "10:00"]);
 await CheckIncompleteForecastAsync();
 await CheckIncompleteDailyForecastAsync();
 await CheckIncompleteWindAsync();
 await CheckIncompleteCurrentWindDirectionAsync();
 await CheckIncompleteSunriseSunsetAsync();
+await CheckIncompletePrecipitationAsync();
+await CheckCurrentPrecipitationAsync();
 CheckForecastDescriptions();
 Console.WriteLine("Forecast checks passed");
 
 static async Task CheckForecastAsync(
     string timezone, DateTimeOffset now, DateTimeOffset firstHour, string[] expectedTimes)
 {
-    var handler = new ForecastHandler(CreateResponse(timezone, firstHour));
+    var handler = new ForecastHandler(CreateResponse(timezone, firstHour, now: now));
     using var http = new HttpClient(handler);
     var service = new WeatherService(new OpenMeteoClient(http, new FixedClock(now)));
     var result = await service.GetCurrentWeatherAsync(new WeatherSettings(" Test City ", "fahrenheit"));
@@ -47,24 +59,37 @@ static async Task CheckForecastAsync(
         "Hourly wind speeds were not mapped");
     Assert(result.Hourly[0].Conditions == "Clear sky" && result.Hourly[1].Conditions == "Slight rain",
         "Hourly conditions were not mapped");
-    var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(
-        now, TimeZoneInfo.FindSystemTimeZoneById(timezone)).DateTime);
-    Assert(result.Daily.Count == 6, "Daily forecast must contain six future days");
+    Assert(!result.Precipitation.IsPrecipitating && result.Precipitation.Periods.Count == 5 &&
+        result.Precipitation.Periods[0].StartTime == now.ToUnixTimeSeconds() / 900 * 900 &&
+        result.Precipitation.Periods[1].Rain && result.Precipitation.Periods[2].Snow &&
+        result.Precipitation.Periods[3].Rain,
+        "15-minute rain, showers, snow, and interval start times were not mapped");
+    var localNow = TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(timezone));
+    var firstForecastDate = DateOnly.FromDateTime(localNow.DateTime);
+    if (localNow.Hour >= 6)
+        firstForecastDate = firstForecastDate.AddDays(1);
+    Assert(result.Daily.Count == 6, "Daily forecast must contain six forecast days");
     Assert(result.Daily.Select(day => day.Date).SequenceEqual(
-        Enumerable.Range(1, 6).Select(i => localToday.AddDays(i).ToString("yyyy-MM-dd"))),
+        Enumerable.Range(0, 6).Select(i => firstForecastDate.AddDays(i).ToString("yyyy-MM-dd"))),
         "Incorrect daily forecast dates");
-    Assert(result.Daily[0].High == 22 && result.Daily[0].Low == 2 &&
-        result.Daily[0].Conditions == "Slight rain", "Daily forecast values were not mapped");
+    var firstForecastIsToday = firstForecastDate == DateOnly.FromDateTime(localNow.DateTime);
+    Assert(firstForecastIsToday
+        ? result.Daily[0].High == 21 && result.Daily[0].Low == 1 && result.Daily[0].Conditions == "Clear sky"
+        : result.Daily[0].High == 22 && result.Daily[0].Low == 2 && result.Daily[0].Conditions == "Slight rain",
+        "Daily forecast values were not mapped");
     Assert(result.Daily[0].Sunrise == "6:30 AM" && result.Daily[0].Sunset == "6:45 PM",
         "Daily sunrise and sunset were not mapped");
-    Assert(result.Daily.Select(day => day.WindSpeedMax).SequenceEqual(new double[] {22, 23, 24, 25, 26, 27}),
+    var firstWindSpeed = firstForecastIsToday ? 21 : 22;
+    Assert(result.Daily.Select(day => day.WindSpeedMax).SequenceEqual(
+        Enumerable.Range(0, 6).Select(i => (double)(firstWindSpeed + i))),
         "Daily maximum wind speeds were not mapped");
     Assert(WeatherCodeDescription.Describe(19) == "Funnel cloud (tornado or waterspout)",
         "Code 19 description was not mapped");
     Assert(handler.ForecastUri is not null &&
         handler.ForecastUri.Query.Contains(
-            "current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day") &&
+            "current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day,rain,showers,snowfall") &&
         handler.ForecastUri.Query.Contains("hourly=temperature_2m,weather_code,is_day,wind_speed_10m") &&
+        handler.ForecastUri.Query.Contains("minutely_15=rain,showers,snowfall") &&
         handler.ForecastUri.Query.Contains(
             "daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset") &&
         handler.ForecastUri.Query.Contains("forecast_days=8") &&
@@ -72,6 +97,46 @@ static async Task CheckForecastAsync(
         handler.ForecastUri.Query.Contains("timeformat=unixtime") &&
         handler.ForecastUri.Query.Contains("temperature_unit=fahrenheit") &&
         handler.ForecastUri.Query.Contains("wind_speed_unit=mph"), "Forecast request parameters are incorrect");
+}
+
+static async Task CheckIncompletePrecipitationAsync()
+{
+    var now = new DateTimeOffset(2026, 1, 1, 12, 30, 0, TimeSpan.Zero);
+    foreach (var problem in new[] {"future", "current", "gap"})
+    {
+        using var http = new HttpClient(new ForecastHandler(CreateResponse(
+            "UTC", now.AddMinutes(-90), incompletePrecipitation: problem == "future",
+            incompleteCurrentPrecipitation: problem == "current", precipitationGap: problem == "gap")));
+        var client = new OpenMeteoClient(http, new FixedClock(now));
+        try
+        {
+            await client.GetForecastAsync(new GeocodedLocation("Test", 0, 0, null, null), "celsius");
+            throw new Exception("Incomplete precipitation data was accepted");
+        }
+        catch (InvalidDataException ex) when (ex.Message.Contains("Precipitation forecast"))
+        {
+        }
+    }
+}
+
+static async Task CheckCurrentPrecipitationAsync()
+{
+    var now = new DateTimeOffset(2026, 1, 1, 12, 30, 0, TimeSpan.Zero);
+    foreach (var kind in new[] {"rain", "showers", "snowfall"})
+    {
+        using var http = new HttpClient(new ForecastHandler(CreateResponse(
+            "UTC", now.AddMinutes(-90), currentPrecipitation: kind)));
+        var client = new OpenMeteoClient(http, new FixedClock(now));
+        var result = await client.GetForecastAsync(new GeocodedLocation("Test", 0, 0, null, null), "celsius");
+        Assert(result.Precipitation.IsPrecipitating, $"Current {kind} was not detected");
+    }
+    using var boundaryHttp = new HttpClient(new ForecastHandler(CreateResponse(
+        "UTC", now.AddMinutes(-90), previousCurrentInterval: true, currentPrecipitation: "rain")));
+    var boundaryClient = new OpenMeteoClient(boundaryHttp, new FixedClock(now));
+    var boundaryResult = await boundaryClient.GetForecastAsync(
+        new GeocodedLocation("Test", 0, 0, null, null), "celsius");
+    Assert(!boundaryResult.Precipitation.IsPrecipitating,
+        "A refresh crossing a 15-minute boundary must use the latest precipitation interval");
 }
 
 static void CheckForecastDescriptions()
@@ -182,9 +247,12 @@ static async Task CheckIncompleteSunriseSunsetAsync()
 static string CreateResponse(
     string timezone, DateTimeOffset firstHour, bool incomplete = false, bool incompleteDaily = false,
     bool incompleteHourlyWind = false, bool incompleteDailyWind = false, bool incompleteSunrise = false,
-    bool incompleteCurrentWindDirection = false)
+    bool incompleteCurrentWindDirection = false, DateTimeOffset? now = null,
+    bool incompletePrecipitation = false, bool incompleteCurrentPrecipitation = false,
+    bool precipitationGap = false, string? currentPrecipitation = null, bool previousCurrentInterval = false)
 {
     var times = Enumerable.Range(0, 6).Select(i => firstHour.AddHours(i).ToUnixTimeSeconds()).ToArray();
+    var currentTime = (now ?? firstHour.AddMinutes(90)).ToUnixTimeSeconds() / 900 * 900;
     var zone = TimeZoneInfo.FindSystemTimeZoneById(timezone);
     var reference = firstHour.AddHours(1);
     var offset = zone.GetUtcOffset(reference);
@@ -196,6 +264,7 @@ static string CreateResponse(
         utc_offset_seconds = (int)offset.TotalSeconds,
         current = new
         {
+            time = currentTime - (previousCurrentInterval ? 900 : 0),
             temperature_2m = 10,
             apparent_temperature = 9,
             relative_humidity_2m = 50,
@@ -203,6 +272,19 @@ static string CreateResponse(
             wind_direction_10m = incompleteCurrentWindDirection ? (int?)null : 225,
             weather_code = 61,
             is_day = 1,
+            rain = incompleteCurrentPrecipitation ? (double?)null : currentPrecipitation == "rain" ? 0.1 : 0,
+            showers = currentPrecipitation == "showers" ? 0.1 : 0,
+            snowfall = currentPrecipitation == "snowfall" ? 0.1 : 0,
+        },
+        minutely_15 = new
+        {
+            time = Enumerable.Range(0, 6).Select(i =>
+                currentTime + i * 900 + (precipitationGap && i == 3 ? 900 : 0)).ToArray(),
+            rain = new double?[] {0, 0, 0.1, 0, 0, 0},
+            showers = new double?[] {0, 0, 0, 0, 0.1, 0},
+            snowfall = incompletePrecipitation
+                ? new double?[] {0, 0, 0, null, 0, 0}
+                : new double?[] {0, 0, 0, 0.1, 0, 0},
         },
         hourly = new
         {
