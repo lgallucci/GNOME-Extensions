@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH= cd -- "$source_dir/../.." && pwd)
 uuid=desktop-weather@local
-source_dir="$root/extension/$uuid"
 case "${XDG_DATA_HOME:-}" in
     /*) data_dir=$XDG_DATA_HOME ;;
     *) data_dir="$HOME/.local/share" ;;
