@@ -10,7 +10,10 @@ const game = (away, home, state = 'post') => ({
     competitions: [{
         status: {type: {state, shortDetail: 'Final'}},
         competitors: [
-            {homeAway: 'away', team: {displayName: away, abbreviation: 'AWY'}, score: '2'},
+            {homeAway: 'away', team: {
+                displayName: away, abbreviation: 'AWY',
+                logo: 'https://a.espncdn.com/away.png',
+            }, score: '2'},
             {homeAway: 'home', team: {displayName: home, abbreviation: 'HME'}, score: '3'},
         ],
     }],
@@ -20,13 +23,16 @@ const data = {events: [
     game('Chicago Cubs', 'Chicago White Sox'),
     game('Other', 'Unrelated'),
 ]};
-const lines = teamScores(data, ['Chicago Cubs', 'Chicago White Sox']);
-assert(lines.length === 1 && lines[0] === 'AWY 2 at HME 3 | Final',
+const games = teamScores(data, ['Chicago Cubs', 'Chicago White Sox']);
+assert(games.length === 1 && games[0].away.abbreviation === 'AWY' &&
+    games[0].away.score === '2' && games[0].away.logo === 'https://a.espncdn.com/away.png' &&
+    games[0].home.abbreviation === 'HME' && games[0].home.score === '3' &&
+    games[0].status === 'Final',
     'Favorite teams should match once, with scores and status');
-assert(teamScores({events: []}, ['Chicago Bears'])[0].includes('No favorite-team'),
-    'Empty scoreboards should be explicit');
+assert(teamScores({events: []}, ['Chicago Bears']).length === 0,
+    'Empty scoreboards should have no games');
 const upcoming = teamScores({events: [game('Chicago Cubs', 'Other', 'pre')]}, ['Chicago Cubs']);
-assert(!upcoming[0].includes('AWY 2') && !upcoming[0].includes('HME 3'),
+assert(upcoming[0].away.score === null && upcoming[0].home.score === null,
     'Upcoming games should not show placeholder scores');
 
 const tournament = {events: [{
@@ -39,15 +45,29 @@ const tournament = {events: [{
     }],
 }]};
 const golf = golfScores(tournament);
-assert(golf.length === 6 && golf[1] === 'Player 1  0' && golf[5].includes('Player 5'),
+assert(golf.length === 1 && golf[0].name === 'Tournament' && golf[0].status === 'Complete' &&
+    golf[0].leaders.length === 5 && golf[0].leaders[0].name === 'Player 1' &&
+    golf[0].leaders[0].score === '0' && golf[0].leaders[4].name === 'Player 5',
     'Golf should show the tournament and first five leaderboard entries');
-assert(golfScores({events: []})[0].includes('No PGA'), 'Empty golf scoreboard should be explicit');
+assert(golfScores({events: []}).length === 0, 'Empty golf scoreboard should have no events');
 assert(golfScores({events: [{name: 'Tournament', competitions: [{
     status: {type: {state: 'pre'}}, competitors: [],
-}]}]})[1] === 'Leaderboard not available', 'Empty leaderboard should be explicit');
+}]}]}).length === 0, 'An empty leaderboard should not produce a tournament');
 assert(golfScores({events: [{name: 'Tournament', competitions: [{
     status: {type: {state: 'pre'}},
-}]}]})[1] === 'Leaderboard not available', 'Scheduled tournaments may have no competitors');
+}]}]}).length === 0, 'Scheduled tournaments may have no competitors');
+assert(golfScores({events: [{name: 'Tournament', competitions: [{
+    status: {type: {state: 'pre'}},
+    competitors: [{athlete: {displayName: 'Player'}, score: '0'}],
+}]}]}).length === 0, 'Scheduled tournaments should be hidden even with competitors');
+assert(golfScores({events: [{name: 'Tournament', competitions: [{
+    status: {type: {state: 'in'}},
+    competitors: [{athlete: {displayName: 'Player'}, score: '--'}],
+}]}]}).length === 0, 'A leaderboard with only placeholder scores should be hidden');
+assert(golfScores({events: [
+    {name: 'Upcoming', competitions: [{status: {type: {state: 'pre'}}}]},
+    ...tournament.events,
+]}).length === 1, 'A tournament with scores should remain visible alongside an upcoming event');
 
 for (const parse of [data => teamScores(data, []), golfScores]) {
     let failed = false;

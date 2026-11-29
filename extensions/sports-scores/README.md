@@ -1,17 +1,26 @@
 # Sports Scores
 
-A non-interactive desktop widget for GNOME Shell 46. It appears in the
-upper-left corner of the primary monitor, behind application windows. Desktop
-icons may overlap it. It follows the Chicago Bears, Chicago Cubs, and Chicago
-White Sox, and shows up to five PGA Tour leaderboard entries per tournament.
+A non-interactive, stationary score ticker for GNOME Shell 46. It appears in the
+upper-left corner of the primary monitor, behind application windows, with each
+sport stacked vertically. Desktop icons may overlap it. Its scorebug-style
+cards show team logos and scores for the Chicago Bears, Chicago Cubs, and
+Chicago White Sox, plus up to five PGA Tour leaderboard entries per tournament.
 
-Scores come from ESPN's unofficial public scoreboard endpoints, without an API
-key, and refresh every five minutes. These endpoints may change or become
+Set `PREVIEW_PGA` or `PREVIEW_MLB` to `true` in
+`extension/sports-scores@local/scores.js` and republish to show labeled sample
+data instead of live scores. Set them to `false` to restore live scores.
+
+Live scores come from ESPN's unofficial public scoreboard endpoints, without an
+API key, and refresh every five minutes. These endpoints may change or become
 unavailable. The widget shows the games and tournaments returned by each
 endpoint's default scoreboard; it does not search for past or future games.
-If an update fails, the last successful result remains visible with an error.
+Sports with no games or tournaments in the scoreboard are hidden until data
+appears. PGA tournaments are hidden until they start and have leaderboard
+scores. Loading and update errors remain visible; if an update fails, any last
+successful result remains visible with an error.
 Details are logged to `journalctl --user -b /usr/bin/gnome-shell`.
-Internet access is required.
+Team logos are loaded from ESPN when available; a placeholder is shown if a
+logo is unavailable. Internet access is required.
 
 ## Install
 

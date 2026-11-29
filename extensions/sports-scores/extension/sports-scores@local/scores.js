@@ -1,3 +1,32 @@
+const PREVIEW_MLB = false;
+const PREVIEW_PGA = false;
+
+export const MLB_PREVIEW_DATA = [{
+    away: {
+        abbreviation: 'CHC',
+        logo: 'https://a.espncdn.com/i/teamlogos/mlb/500/scoreboard/chc.png',
+        score: '4',
+    },
+    home: {
+        abbreviation: 'CWS',
+        logo: 'https://a.espncdn.com/i/teamlogos/mlb/500/scoreboard/chw.png',
+        score: '3',
+    },
+    status: 'Top 7th',
+}];
+
+export const PGA_PREVIEW_DATA = [{
+    name: 'Sample Invitational',
+    status: 'Round 3',
+    leaders: [
+        {name: 'Alex Parker', score: '-12'},
+        {name: 'Jordan Lee', score: '-10'},
+        {name: 'Taylor Brooks', score: '-8'},
+        {name: 'Sam Rivera', score: '-6'},
+        {name: 'Casey Mitchell', score: '-4'},
+    ],
+}];
+
 export const LEAGUES = {
     NFL: {
         url: 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard',
@@ -6,9 +35,11 @@ export const LEAGUES = {
     MLB: {
         url: 'https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard',
         teams: ['Chicago Cubs', 'Chicago White Sox'],
+        preview: PREVIEW_MLB ? MLB_PREVIEW_DATA : null,
     },
     PGA: {
         url: 'https://site.api.espn.com/apis/site/v2/sports/golf/pga/scoreboard',
+        preview: PREVIEW_PGA ? PGA_PREVIEW_DATA : null,
     },
 };
 
@@ -33,7 +64,7 @@ function statusOf(event, competition) {
 }
 
 export function teamScores(data, teams) {
-    const lines = [];
+    const games = [];
     for (const event of eventsFrom(data)) {
         const competition = event.competitions?.[0];
         if (!competition || !Array.isArray(competition.competitors))
@@ -46,41 +77,43 @@ export function teamScores(data, teams) {
         if (!away?.team?.abbreviation || !home?.team?.abbreviation)
             throw new Error('Game has invalid teams');
         const state = (competition.status?.type ?? event.status?.type)?.state;
-        const score = team => state === 'pre' ? team.team.abbreviation :
-            `${team.team.abbreviation} ${team.score ?? '-'}`;
-        lines.push(`${score(away)} at ${score(home)} | ${statusOf(event, competition)}`);
+        const describe = team => ({
+            abbreviation: team.team.abbreviation,
+            logo: team.team.logo,
+            score: state === 'pre' ? null : team.score ?? '-',
+        });
+        games.push({away: describe(away), home: describe(home),
+            status: statusOf(event, competition)});
     }
-    return lines.length ? lines : ['No favorite-team games in this scoreboard'];
+    return games;
 }
 
 export function golfScores(data) {
     const events = eventsFrom(data);
-    if (!events.length)
-        return ['No PGA Tour event in this scoreboard'];
-    const lines = [];
+    const tournaments = [];
     for (const event of events) {
         const competition = event.competitions?.[0];
         if (!competition || !event.name)
             throw new Error('Tournament has invalid leaderboard');
-        lines.push(`${event.name} | ${statusOf(event, competition)}`);
+        const tournament = {name: event.name, status: statusOf(event, competition), leaders: []};
+        const state = (competition.status?.type ?? event.status?.type)?.state;
         if (competition.competitors == null &&
-            (competition.status?.type ?? event.status?.type)?.state === 'pre') {
-            lines.push('Leaderboard not available');
+            state === 'pre')
             continue;
-        }
         if (!Array.isArray(competition.competitors))
             throw new Error('Tournament has invalid leaderboard');
-        const leaders = competition.competitors.slice(0, 5);
-        if (!leaders.length) {
-            lines.push('Leaderboard not available');
+        if (state === 'pre')
             continue;
-        }
+        const leaders = competition.competitors.slice(0, 5);
         for (const player of leaders) {
             const name = player.athlete?.displayName;
             if (!name)
                 throw new Error('Leaderboard has an invalid player');
-            lines.push(`${name}  ${player.score ?? '-'}`);
+            tournament.leaders.push({name, score: player.score ?? '-'});
         }
+        if (leaders.some(player => player.score != null &&
+            player.score !== '' && player.score !== '-' && player.score !== '--'))
+            tournaments.push(tournament);
     }
-    return lines;
+    return tournaments;
 }
