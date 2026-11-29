@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {LEAGUES, MLB_PREVIEW_DATA, PGA_PREVIEW_DATA, golfScores, nextGame, pendingTeams, teamScores, withNextGames} from '../extension/sports-scores@local/scores.js';
+import {LEAGUES, MLB_PREVIEW_DATA, NFL_PREVIEW_DATA, PGA_PREVIEW_DATA, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, scheduleExtras, teamScores, withNextGames, wrapLines} from '../extension/sports-scores@local/scores.js';
 
 const root = Gio.File.new_for_path(System.programInvocationName).get_parent().get_parent();
 const file = root.get_child('extension').get_child('sports-scores@local').get_child('widget.js');
@@ -24,7 +24,17 @@ class Actor {
     add_child(child) { this.children.push(child); }
     destroy_all_children() { this.children.forEach(child => child.destroy()); this.children = []; }
     destroy() { this.destroy_all_children(); this.onDestroy?.(); }
-    connect(signal, callback) { if (signal === 'destroy') this.onDestroy = callback; }
+    connect(signal, callback) {
+        if (signal === 'destroy')
+            this.onDestroy = callback;
+        else
+            this[signal] = callback;
+    }
+    get_context() {
+        const calls = [];
+        this.drawn = calls;
+        return new Proxy({}, {get: (target, name) => () => { calls.push(name); }});
+    }
     set_position() {}
 }
 class Session {
@@ -69,14 +79,14 @@ const cancellables = {
 };
 const makeExtension = leagues => new Function(
     'Clutter', 'Gio', 'GLib', 'Soup', 'St', 'Extension', 'Main',
-    'LEAGUES', 'golfScores', 'teamScores', 'pendingTeams', 'nextGame', 'withNextGames', 'global', source)(
+    'LEAGUES', 'attachLive', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
     {ActorAlign: {CENTER: 0}}, cancellables, timers, soup,
-    {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor}, class {}, main,
-    leagues, golfScores, teamScores, pendingTeams, nextGame, withNextGames, shellGlobal);
+    {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor, DrawingArea: Actor, Widget: Actor}, class {}, main,
+    leagues, attachLive, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, scheduleExtras, withNextGames, wrapLines, shellGlobal);
 
 const Extension = makeExtension({
     ...LEAGUES,
-    MLB: {...LEAGUES.MLB, preview: null},
+    NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},
     PGA: {...LEAGUES.PGA, preview: null},
 });
 const extension = new Extension();
@@ -216,7 +226,7 @@ assert(extension._sections.MLB.children.length === 2 &&
 extension.disable();
 
 const PreviewExtension = makeExtension({
-    ...LEAGUES, MLB: {...LEAGUES.MLB, preview: MLB_PREVIEW_DATA},
+    ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: MLB_PREVIEW_DATA},
     PGA: {...LEAGUES.PGA, preview: null},
 });
 const preview = new PreviewExtension();
@@ -227,8 +237,10 @@ assert(preview._sections.MLB.children[0].text === 'MLB - PREVIEW' &&
     previewCard.children[0].children[3].child.text === '4' &&
     previewCard.children[1].children[1].text === 'CWS' &&
     previewCard.children[1].children[3].child.text === '3' &&
-    previewCard.children[2].text === 'Top 7th',
-    'MLB preview should show clearly labeled sample scores and status');
+    previewCard.children[2].text.startsWith('AB:') &&
+    previewCard.children[4].children[0].children[1].text === 'Bottom 7th' &&
+    previewCard.children[4].children.length === 2 && previewCard.children[6].text.startsWith('Ian Happ doubles'),
+    'MLB preview should show clearly labeled sample scores, status and live details');
 assert(!preview._session.requests.some(request => request.message.url === LEAGUES.MLB.url) &&
     preview._session.requests.some(request => request.message.url === LEAGUES.NFL.url) &&
     preview._session.requests.some(request => request.message.url === LEAGUES.PGA.url),
@@ -239,9 +251,114 @@ assert(preview._sections.MLB.children[1].children[0].children[3].child.text === 
     'Refreshing should preserve the MLB preview');
 preview.disable();
 
+const LiveExtension = makeExtension({
+    ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null}, PGA: {...LEAGUES.PGA, preview: null},
+});
+const liveWidget = new LiveExtension();
+liveWidget.enable();
+const liveSession = liveWidget._session;
+const requestFor = url => liveSession.requests.findLast(item => item.message.url === url);
+assert(!requestFor(LEAGUES.MLB.liveUrl), 'No live details should be requested before a game is live');
+const cubsGame = {events: [{id: '5', competitions: [{
+    status: {type: {state: 'in', shortDetail: 'Bot 7th'}},
+    competitors: [
+        {homeAway: 'away', team: {displayName: 'Chicago Cubs', abbreviation: 'CHC'}, score: '1'},
+        {homeAway: 'home', team: {displayName: 'Other', abbreviation: 'OTH'}, score: '0'},
+    ],
+}]}]};
+requestFor(LEAGUES.MLB.url).callback(liveSession, cubsGame);
+assert(requestFor(LEAGUES.MLB.liveUrl), 'A live MLB game should request live details');
+requestFor(LEAGUES.MLB.liveUrl).callback(liveSession, {dates: [{games: [{
+    gamePk: 77, status: {abstractGameState: 'Live'},
+    teams: {away: {team: {name: 'Chicago Cubs'}, score: 2}, home: {team: {name: 'Other'}, score: 0}},
+    linescore: {currentInningOrdinal: '7th', inningState: 'Bottom', outs: 2, balls: 0, strikes: 0,
+        offense: {second: {}}},
+}]}]});
+const playRequest = requestFor(LEAGUES.MLB.playUrl(77));
+assert(playRequest, 'A live MLB game should request its last play');
+playRequest.callback(liveSession, {liveData: {plays: {allPlays: [
+    {result: {description: 'Ian Happ singles.'}, about: {isComplete: true}},
+]}}});
+const liveCard = liveWidget._sections.MLB.children[1];
+assert(liveCard.children.at(-1).text === 'Ian Happ singles.',
+    'The last MLB play should appear beneath the card');
+assert(liveCard.children[0].children[3].child.text === '2' &&
+    liveCard.children[2].children[0].children[1].text === 'Bottom 7th',
+    'Live MLB details should be shown on the game card');
+const fills = area => {
+    area.repaint();
+    return area.drawn.filter(call => call === 'fill').length;
+};
+const situation = liveCard.children[2];
+const [left, counts] = situation.children;
+const diamond = left.children[0];
+assert(fills(diamond) === 1, 'Only the occupied base should be filled');
+assert(fills(counts.children[0].children[1]) === 0 && fills(counts.children[1].children[1]) === 0 &&
+    fills(counts.children[2].children[1]) === 2,
+    'The ball, strike and out indicators should fill one dot per count');
+const nflRequests = () => liveSession.requests.filter(item => item.message.url === LEAGUES.NFL.url).length;
+requestFor(LEAGUES.NFL.url).callback(liveSession, {events: [{id: '7', competitions: [{
+    status: {type: {state: 'in', shortDetail: 'Q1'}},
+    competitors: [
+        {homeAway: 'away', team: {displayName: 'Chicago Bears', abbreviation: 'CHI'}, score: '0'},
+        {homeAway: 'home', team: {displayName: 'Other', abbreviation: 'OTH'}, score: '0'},
+    ],
+}]}]});
+const before = nflRequests();
+liveWidget._refreshLive();
+assert(nflRequests() === before, 'A scoreboard refresh must not trigger another one by itself');
+liveWidget._refreshLive(true);
+assert(nflRequests() === before + 1, 'A live football game should re-read the scoreboard from the timer');
+liveWidget.disable();
+
+const FormExtension = makeExtension({
+    ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},
+    PGA: {...LEAGUES.PGA, preview: null},
+});
+const form = new FormExtension();
+form.enable();
+const formSession = form._session;
+const day = 24 * 3600 * 1000;
+const sched = (id, offset, state, score) => ({
+    id, date: new Date(Date.now() + offset * day).toISOString(), shortName: 'GB @ CHI',
+    competitions: [{
+        status: {type: {state, shortDetail: state === 'post' ? 'Final' : '12/6'}},
+        competitors: [
+            {homeAway: 'home', team: {}, score: {displayValue: score}},
+            {homeAway: 'away', team: {}, score: {displayValue: score}},
+        ],
+    }],
+});
+formSession.requests.findLast(item => item.message.url === LEAGUES.NFL.url)
+    .callback(formSession, {events: []});
+formSession.requests.findLast(item => item.message.url === LEAGUES.NFL.schedules['Chicago Bears'])
+    .callback(formSession, {events: [sched('1', -2, 'post', '24'), sched('2', 5, 'pre')]});
+const formNfl = form._sections.NFL;
+assert(formNfl.children.length === 3 && formNfl.children[1].children[0].children[3].child.text === '24' &&
+    formNfl.children[1].children[2].text.startsWith('Final') && formNfl.children[2].children[0].text === 'Next:',
+    'The previous final score should show above the next game');
+form.disable();
+
+const NflPreviewExtension = makeExtension({
+    ...LEAGUES, MLB: {...LEAGUES.MLB, preview: null}, PGA: {...LEAGUES.PGA, preview: null},
+    NFL: {...LEAGUES.NFL, preview: NFL_PREVIEW_DATA},
+});
+const nflPreview = new NflPreviewExtension();
+nflPreview.enable();
+const nflCard = nflPreview._sections.NFL.children[1];
+// Rows: away (no ball), home (with ball), status, down and distance, last play.
+assert(nflPreview._sections.NFL.children[0].text === 'NFL - PREVIEW' &&
+    nflCard.children[0].children.length === 4 && nflCard.children[1].children.length === 5 &&
+    nflCard.children[4].children[0].text === '2nd & 7' &&
+    nflCard.children[4].children[1].text === 'GB 18' &&
+    nflCard.children[4].children[2].text === 'RED ZONE' &&
+    nflCard.children[6].text.includes('D.Moore') && nflCard.children.length === 8,
+    'NFL preview should show the possession ball, down and distance, red zone, and last play');
+nflPreview.disable();
+
 const GolfPreviewExtension = makeExtension({
     ...LEAGUES,
-    MLB: {...LEAGUES.MLB, preview: null},
+    NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},
     PGA: {...LEAGUES.PGA, preview: PGA_PREVIEW_DATA},
 });
 const golfPreview = new GolfPreviewExtension();

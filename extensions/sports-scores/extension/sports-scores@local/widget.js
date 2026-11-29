@@ -7,9 +7,15 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {LEAGUES, golfScores, nextGame, pendingTeams, teamScores, withNextGames} from './scores.js';
+import {LEAGUES, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
 
 const REFRESH_SECONDS = 5 * 60;
+const LIVE_REFRESH_SECONDS = 30;
+const WRAP_CHARACTERS = 38;
+const DOT_SPACING = 14;
+const DOT_COLORS = {
+    B: [0.3, 0.8, 0.4, 1], S: [1, 0.8, 0.2, 1], O: [1, 0.35, 0.3, 1], base: [1, 0.8, 0.2, 1],
+};
 const SCHEDULE_CACHE_MS = 60 * 60 * 1000;
 
 export default class SportsScoresExtension extends Extension {
@@ -20,7 +26,9 @@ export default class SportsScoresExtension extends Extension {
         this._pending = new Set();
         this._results = {};
         this._games = {};
-        this._next = {};
+        this._extras = {};
+        this._live = {};
+        this._lastPlays = {};
         this._generations = {};
         this._schedules = new Map();
         this._logos = new Map();
@@ -50,6 +58,11 @@ export default class SportsScoresExtension extends Extension {
             this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
+        this._liveTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
+            LIVE_REFRESH_SECONDS, () => {
+                this._refreshLive(true);
+                return GLib.SOURCE_CONTINUE;
+            });
     }
 
     _position() {
@@ -60,12 +73,20 @@ export default class SportsScoresExtension extends Extension {
         this._widget.set_position(area.x + 24, area.y + 24);
     }
 
-    _label(parent, text, style) {
-        parent.add_child(new St.Label({
+    _label(parent, text, style, xAlign = Clutter.ActorAlign.FILL) {
+        const label = new St.Label({
             style_class: style,
             text,
+            x_align: xAlign,
             y_align: Clutter.ActorAlign.CENTER,
-        }));
+        });
+        parent.add_child(label);
+        return label;
+    }
+
+    _wrapped(parent, text, style) {
+        for (const line of wrapLines(text, WRAP_CHARACTERS))
+            this._label(parent, line, `${style} sports-scores-wrapped`, Clutter.ActorAlign.CENTER);
     }
 
     _score(parent, score) {
@@ -105,7 +126,128 @@ export default class SportsScoresExtension extends Extension {
         parent.add_child(line);
     }
 
-    _team(parent, team, location) {
+    _dots(parent, label, count, total) {
+        const row = new St.BoxLayout({style_class: 'sports-scores-count'});
+        this._label(row, label, 'sports-scores-location');
+        const area = new St.DrawingArea({width: total * DOT_SPACING, height: DOT_SPACING,
+            y_align: Clutter.ActorAlign.CENTER});
+        area.connect('repaint', () => {
+            const cr = area.get_context();
+            for (let i = 0; i < total; i++) {
+                cr.arc(DOT_SPACING * (i + 0.5), DOT_SPACING / 2, DOT_SPACING / 2 - 2, 0, 2 * Math.PI);
+                if (i < count) {
+                    cr.setSourceRGBA(...DOT_COLORS[label]);
+                    cr.fill();
+                } else {
+                    cr.setSourceRGBA(1, 1, 1, 0.25);
+                    cr.setLineWidth(1);
+                    cr.stroke();
+                }
+            }
+            cr.$dispose();
+        });
+        row.add_child(area);
+        parent.add_child(row);
+    }
+
+    _diamond(parent, bases) {
+        const size = 40;
+        const area = new St.DrawingArea({width: size, height: size, x_align: Clutter.ActorAlign.CENTER});
+        // Bases in order: first (right), second (top), third (left).
+        const centers = [[size - 11, size / 2], [size / 2, 11], [11, size / 2]];
+        area.connect('repaint', () => {
+            const cr = area.get_context();
+            bases.forEach((occupied, index) => {
+                const [x, y] = centers[index];
+                cr.moveTo(x, y - 8);
+                cr.lineTo(x + 8, y);
+                cr.lineTo(x, y + 8);
+                cr.lineTo(x - 8, y);
+                cr.closePath();
+                if (occupied) {
+                    cr.setSourceRGBA(...DOT_COLORS.base);
+                    cr.fill();
+                } else {
+                    cr.setSourceRGBA(1, 1, 1, 0.3);
+                    cr.setLineWidth(1.5);
+                    cr.stroke();
+                }
+            });
+            cr.$dispose();
+        });
+        parent.add_child(area);
+    }
+
+    _divider(parent) {
+        parent.add_child(new St.Widget({style_class: 'sports-scores-divider'}));
+    }
+
+    _football(parent, situation) {
+        const row = new St.BoxLayout({style_class: 'sports-scores-situation', x_expand: true});
+        const cell = (text, style) => {
+            this._label(row, text, style, Clutter.ActorAlign.CENTER).x_expand = true;
+        };
+        cell(situation.downDistance, 'sports-scores-down');
+        cell(situation.spot, 'sports-scores-spot');
+        if (situation.redZone)
+            cell('RED ZONE', 'sports-scores-redzone');
+        parent.add_child(row);
+    }
+
+    _ball(parent) {
+        const area = new St.DrawingArea({width: 16, height: 16, y_align: Clutter.ActorAlign.CENTER});
+        area.connect('repaint', () => {
+            const cr = area.get_context();
+            cr.save();
+            cr.translate(8, 8);
+            cr.scale(1, 0.6);
+            cr.arc(0, 0, 7, 0, 2 * Math.PI);
+            cr.restore();
+            cr.setSourceRGBA(0.65, 0.35, 0.15, 1);
+            cr.fill();
+            cr.setSourceRGBA(1, 1, 1, 0.9);
+            cr.setLineWidth(1);
+            cr.moveTo(5, 8);
+            cr.lineTo(11, 8);
+            cr.stroke();
+            cr.$dispose();
+        });
+        parent.add_child(area);
+    }
+
+    _situation(parent, situation, status) {
+        if (situation.kind === 'football') {
+            this._label(parent, status, 'sports-scores-status', Clutter.ActorAlign.CENTER);
+            this._divider(parent);
+            this._football(parent, situation);
+            this._divider(parent);
+            return;
+        }
+        const row = new St.BoxLayout({style_class: 'sports-scores-situation', x_expand: true});
+        const left = new St.BoxLayout({
+            vertical: true,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._diamond(left, situation.bases);
+        this._label(left, status, 'sports-scores-inning', Clutter.ActorAlign.CENTER);
+        row.add_child(left);
+        const counts = new St.BoxLayout({
+            vertical: true,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._dots(counts, 'B', Math.min(situation.balls, 3), 3);
+        this._dots(counts, 'S', Math.min(situation.strikes, 2), 2);
+        this._dots(counts, 'O', Math.min(situation.outs, 2), 2);
+        row.add_child(counts);
+        parent.add_child(row);
+        this._divider(parent);
+    }
+
+    _team(parent, team, location, hasBall = false) {
         const box = new St.BoxLayout({style_class: 'sports-scores-team'});
         box.add_child(this._logo(team, 24));
         box.add_child(new St.Label({
@@ -114,6 +256,8 @@ export default class SportsScoresExtension extends Extension {
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         }));
+        if (hasBall)
+            this._ball(box);
         this._label(box, location, 'sports-scores-location');
         if (team.score !== null)
             this._score(box, team.score);
@@ -199,9 +343,19 @@ export default class SportsScoresExtension extends Extension {
                     style_class: 'sports-scores-game',
                     vertical: true,
                 });
-                this._team(matchup, game.away, 'AWAY');
-                this._team(matchup, game.home, 'HOME');
-                this._label(matchup, game.status, 'sports-scores-status');
+                const ball = game.situation?.possession;
+                this._team(matchup, game.away, 'AWAY', ball === game.away.abbreviation);
+                this._team(matchup, game.home, 'HOME', ball === game.home.abbreviation);
+                if (game.atBat) {
+                    this._wrapped(matchup, game.atBat, 'sports-scores-status');
+                    this._divider(matchup);
+                }
+                if (game.situation)
+                    this._situation(matchup, game.situation, game.status);
+                else
+                    this._label(matchup, game.status, 'sports-scores-status');
+                for (const line of game.details ?? [])
+                    this._wrapped(matchup, line, 'sports-scores-status');
                 section.add_child(matchup);
             }
         }
@@ -214,8 +368,74 @@ export default class SportsScoresExtension extends Extension {
     }
 
     _showGames(name) {
-        this._results[name] = withNextGames(this._games[name], this._next[name]);
+        const games = attachLive(this._games[name], this._live[name], this._lastPlays);
+        this._results[name] = withNextGames(games, this._extras[name]);
         this._render(name, this._results[name]);
+    }
+
+    // Leagues without a dedicated live endpoint (NFL) re-read their scoreboard, which
+    // carries the game situation; that only happens from the timer to avoid a refresh loop.
+    _refreshLive(fromTimer = false) {
+        for (const [name, league] of Object.entries(LEAGUES)) {
+            const key = `${name}:live`;
+            if (league.preview || name === 'PGA' ||
+                !this._games[name]?.some(game => game.state === 'in'))
+                continue;
+            if (!league.liveUrl) {
+                if (fromTimer)
+                    this._refreshLeague(name, league);
+                continue;
+            }
+            if (this._pending.has(key))
+                continue;
+            this._pending.add(key);
+            const message = Soup.Message.new('GET', league.liveUrl);
+            const cancellable = this._cancellable;
+            this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
+                cancellable, (session, result) => {
+                    if (!this._enabled || cancellable !== this._cancellable)
+                        return;
+                    this._pending.delete(key);
+                    try {
+                        const bytes = session.send_and_read_finish(result);
+                        if (message.get_status() !== Soup.Status.OK)
+                            throw new Error(`HTTP ${message.get_status()}`);
+                        this._live[name] = mlbLive(
+                            JSON.parse(new TextDecoder().decode(bytes.get_data())));
+                        this._showGames(name);
+                        for (const info of Object.values(this._live[name]))
+                            this._refreshLastPlay(name, league, info.gamePk);
+                    } catch (error) {
+                        console.error(`Sports Scores: ${name} live update failed: ${error.message}`);
+                    }
+                });
+        }
+    }
+
+    _refreshLastPlay(name, league, gamePk) {
+        const key = `${name}:play:${gamePk}`;
+        if (!gamePk || !league.playUrl || this._pending.has(key))
+            return;
+        this._pending.add(key);
+        const message = Soup.Message.new('GET', league.playUrl(gamePk));
+        const cancellable = this._cancellable;
+        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
+            cancellable, (session, result) => {
+                if (!this._enabled || cancellable !== this._cancellable)
+                    return;
+                this._pending.delete(key);
+                try {
+                    const bytes = session.send_and_read_finish(result);
+                    if (message.get_status() !== Soup.Status.OK)
+                        throw new Error(`HTTP ${message.get_status()}`);
+                    const text = lastPlayText(JSON.parse(new TextDecoder().decode(bytes.get_data())));
+                    if (text)
+                        this._lastPlays[gamePk] = text;
+                    this._showGames(name);
+                } catch (error) {
+                    console.error(`Sports Scores: ${name} last play update failed: ${error.message}`);
+                }
+            });
     }
 
     _loadSchedule(url, callback) {
@@ -250,11 +470,7 @@ export default class SportsScoresExtension extends Extension {
                 if (generation !== this._generations[name])
                     return;
                 try {
-                    const game = nextGame(data);
-                    if (game)
-                        this._next[name][team] = game;
-                    else
-                        delete this._next[name][team];
+                    this._extras[name][team] = scheduleExtras(data, team, this._games[name]);
                     this._showGames(name);
                 } catch (error) {
                     console.error(`Sports Scores: ${name} schedule is invalid: ${error.message}`);
@@ -268,44 +484,49 @@ export default class SportsScoresExtension extends Extension {
             if (league.preview) {
                 this._results[name] = league.preview;
                 this._render(name, league.preview);
-                continue;
+            } else {
+                this._refreshLeague(name, league);
             }
-            if (this._pending.has(name))
-                continue;
-            this._pending.add(name);
-            const message = Soup.Message.new('GET', league.url);
-            const cancellable = this._cancellable;
-            this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
-                cancellable, (session, result) => {
-                    if (!this._enabled || cancellable !== this._cancellable)
-                        return;
-                    this._pending.delete(name);
-                    try {
-                        const bytes = session.send_and_read_finish(result);
-                        if (message.get_status() !== Soup.Status.OK)
-                            throw new Error(`HTTP ${message.get_status()}`);
-                        const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-                        if (name === 'PGA') {
-                            this._results[name] = golfScores(data);
-                            this._render(name, this._results[name]);
-                        } else {
-                            const games = teamScores(data, league.teams);
-                            const teams = pendingTeams(games, league.teams);
-                            // Keep earlier next games while their schedules reload.
-                            this._next[name] = Object.fromEntries(
-                                Object.entries(this._next[name] ?? {})
-                                    .filter(([team]) => teams.includes(team)));
-                            this._games[name] = games;
-                            this._generations[name] = (this._generations[name] ?? 0) + 1;
-                            this._showGames(name);
-                            this._loadNextGames(name, league, teams);
-                        }
-                    } catch (error) {
-                        console.error(`Sports Scores: ${name} update failed: ${error.message}`);
-                        this._render(name, this._results[name] ?? null, true);
-                    }
-                });
         }
+    }
+
+    _refreshLeague(name, league) {
+        if (this._pending.has(name))
+            return;
+        this._pending.add(name);
+        const message = Soup.Message.new('GET', league.url);
+        const cancellable = this._cancellable;
+        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
+            cancellable, (session, result) => {
+                if (!this._enabled || cancellable !== this._cancellable)
+                    return;
+                this._pending.delete(name);
+                try {
+                    const bytes = session.send_and_read_finish(result);
+                    if (message.get_status() !== Soup.Status.OK)
+                        throw new Error(`HTTP ${message.get_status()}`);
+                    const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
+                    if (name === 'PGA') {
+                        this._results[name] = golfScores(data);
+                        this._render(name, this._results[name]);
+                    } else {
+                        const games = teamScores(data, league.teams);
+                        const teams = pendingTeams(games, league.teams);
+                        // Keep earlier next games while their schedules reload.
+                        this._extras[name] = Object.fromEntries(
+                            Object.entries(this._extras[name] ?? {})
+                                .filter(([team]) => teams.includes(team)));
+                        this._games[name] = games;
+                        this._generations[name] = (this._generations[name] ?? 0) + 1;
+                        this._showGames(name);
+                        this._loadNextGames(name, league, teams);
+                        this._refreshLive();
+                    }
+                } catch (error) {
+                    console.error(`Sports Scores: ${name} update failed: ${error.message}`);
+                    this._render(name, this._results[name] ?? null, true);
+                }
+            });
     }
 
     disable() {
@@ -313,6 +534,7 @@ export default class SportsScoresExtension extends Extension {
         this._cancellable.cancel();
         this._session.abort();
         GLib.source_remove(this._timerId);
+        GLib.source_remove(this._liveTimerId);
         Main.layoutManager.disconnect(this._monitorsChangedId);
         global.display.disconnect(this._workareasChangedId);
         this._widget.destroy();

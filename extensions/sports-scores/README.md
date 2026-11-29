@@ -6,16 +6,20 @@ sport stacked vertically. Desktop icons may overlap it. Its scorebug-style
 cards show team logos and scores for the Chicago Bears, Chicago Cubs, and
 Chicago White Sox, plus up to five PGA Tour leaderboard entries per tournament.
 
-Set `PREVIEW_PGA` or `PREVIEW_MLB` to `true` in
+Set `PREVIEW_NFL`, `PREVIEW_PGA` or `PREVIEW_MLB` to `true` in
 `extension/sports-scores@local/scores.js` and republish to show labeled sample
 data instead of live scores. Set them to `false` to restore live scores.
 
 Live scores come from ESPN's unofficial public scoreboard endpoints, without an
-API key, and refresh every five minutes. These endpoints may change or become
+API key, and refresh every five minutes. While an MLB game is in progress, the
+unofficial MLB Stats API is also polled every 30 seconds to show the inning,
+outs, count, runners, batter, pitcher and the previous at-bat's result. While an NFL game is in progress, the NFL scoreboard is also re-read every 30 seconds to show the possession ball, down and distance, field position, red zone and last play. These endpoints may change or become
 unavailable. The widget shows the games and tournaments returned by each
-endpoint's default scoreboard. For NFL and MLB favorites whose game is finished
-or absent today, the team's schedule is fetched (cached for one hour) and the
-next game is shown as a leading "Next:" label below any finished game, only if it is within three weeks. Sports with nothing to show are
+endpoint's default scoreboard. For NFL and MLB favorites without a game in
+progress, the team's schedule is fetched (cached for one hour) to show the
+previous final score and, below it, the next game with a leading "Next:" label.
+Both are only shown within three weeks, and a team's game in progress replaces
+them. Sports with nothing to show are
 hidden until data appears. PGA tournaments are hidden until they start and have leaderboard
 scores. Loading and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.

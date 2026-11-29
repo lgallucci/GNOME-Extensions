@@ -2,7 +2,7 @@
     background-color: rgba(15, 20, 30, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 10px;
-    padding: 5px;
+    padding: 5px 5px;
     spacing: 12px;
     color: #ffffff;
 }
@@ -41,6 +41,33 @@
 .sports-scores-upcoming .sports-scores-status {
     font-size: 10px;
     padding: 0 0 0 3px;
+}
+
+.sports-scores-situation {
+    padding: 0 4px;
+    spacing: 10px;
+}
+
+.sports-scores-down {
+    font-size: 15px;
+    font-weight: bold;
+}
+
+.sports-scores-spot {
+    color: #e7f2ff;
+    font-size: 12px;
+}
+
+.sports-scores-redzone {
+    background-color: #c0392b;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: bold;
+    padding: 2px 6px;
+}
+
+.sports-scores-count {
+    spacing: 6px;
 }
 
 .sports-scores-team, .sports-scores-leader {
@@ -82,6 +109,22 @@
     color: #b7c3d1;
     font-size: 11px;
     padding: 2px 4px;
+}
+
+.sports-scores-divider {
+    background-color: rgba(255, 255, 255, 0.15);
+    height: 1px;
+    margin: 2px 4px;
+}
+
+.sports-scores-inning {
+    color: #b7c3d1;
+    font-size: 10px;
+    padding: 0;
+}
+
+.sports-scores-wrapped {
+    padding: 0 4px;
 }
 
 .sports-scores-event {
