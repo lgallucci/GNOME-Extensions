@@ -39,7 +39,33 @@ export default class DesktopWeatherExtension extends Extension {
             text: 'Loading weather...',
             x_expand: true,
         });
-        this._details = new St.Label({style_class: 'desktop-weather-details', text: ''});
+        this._details = new St.BoxLayout({style_class: 'desktop-weather-details', vertical: true, x_expand: true});
+        this._stats = {};
+        const addRow = stats => {
+            const row = new St.BoxLayout({style_class: 'desktop-weather-stat-row', x_expand: true});
+            for (const key of stats) {
+                const cell = new St.BoxLayout({
+                    style_class: 'desktop-weather-stat',
+                    vertical: true,
+                    x_expand: true,
+                    x_align: Clutter.ActorAlign.CENTER,
+                });
+                const caption = new St.Label({
+                    style_class: 'desktop-weather-stat-caption',
+                    x_align: Clutter.ActorAlign.CENTER,
+                });
+                const value = new St.Label({
+                    style_class: 'desktop-weather-stat-value',
+                    x_align: Clutter.ActorAlign.CENTER,
+                });
+                cell.add_child(caption);
+                cell.add_child(value);
+                row.add_child(cell);
+                this._stats[key] = {caption, value};
+            }
+            this._details.add_child(row);
+        };
+        addRow(['feelsLike', 'humidity', 'wind']);
         this._weatherIcon = new St.Icon({
             icon_name: this._weatherIconForCode(3, 'large'),
             style_class: 'desktop-weather-icon',
@@ -72,6 +98,7 @@ export default class DesktopWeatherExtension extends Extension {
             style_class: 'desktop-weather-tooltip',
             visible: false,
         });
+        this._addForecastTarget(this._weatherIcon, 'current', '', -1);
         const forecastTabs = new St.BoxLayout({style_class: 'desktop-weather-forecast-tabs'});
         this._hourlyTabSlot = new St.Widget({width: 72, height: 24});
         this._dailyTabSlot = new St.Widget({width: 72, height: 24});
@@ -200,7 +227,7 @@ export default class DesktopWeatherExtension extends Extension {
                 buttonY + (slot.height - button.height) / 2);
         }
         for (const target of this._forecastTargets) {
-            if (target.mode !== this._forecastMode)
+            if (!this._targetShown(target.mode))
                 continue;
             const [iconX, iconY] = target.icon.get_transformed_position();
             target.actor.set_position(iconX, iconY);
@@ -216,11 +243,15 @@ export default class DesktopWeatherExtension extends Extension {
         this._daily.visible = mode === 'daily';
         this._hideForecastTooltip();
         for (const target of this._forecastTargets)
-            target.actor.visible = target.mode === mode;
+            target.actor.visible = target.mode === 'current' || target.mode === mode;
         this._hourlyTab.set_style_class_name(
             `desktop-weather-forecast-tab${mode === 'hourly' ? ' selected' : ''}`);
         this._dailyTab.set_style_class_name(
             `desktop-weather-forecast-tab${mode === 'daily' ? ' selected' : ''}`);
+    }
+
+    _targetShown(mode) {
+        return mode === 'current' || mode === this._forecastMode;
     }
 
     _hideForecastTooltip() {
@@ -235,6 +266,13 @@ export default class DesktopWeatherExtension extends Extension {
             .get_work_area_for_monitor(Main.layoutManager.primaryIndex);
         const [, width] = this._tooltip.get_preferred_width(-1);
         const [, height] = this._tooltip.get_preferred_height(width);
+        if (target.mode === 'current') {
+            // Beside the widget so it doesn't cover the location or the stats.
+            this._tooltip.set_position(
+                Math.max(area.x, this._widget.x - width - 8),
+                Math.max(area.y, target.actor.y + (target.actor.height - height) / 2));
+            return;
+        }
         const x = Math.max(area.x, Math.min(target.actor.x + (target.actor.width - width) / 2,
             area.x + area.width - width));
         let y = target.actor.y - height - 4;
@@ -247,7 +285,7 @@ export default class DesktopWeatherExtension extends Extension {
         const actor = new St.Widget({
             reactive: true,
             track_hover: true,
-            visible: mode === this._forecastMode,
+            visible: this._targetShown(mode),
             accessible_name: conditions,
         });
         const target = {icon, actor, mode, conditions, weatherCode, isDay, isWindy};
@@ -257,7 +295,7 @@ export default class DesktopWeatherExtension extends Extension {
         actor.connect('notify::hover', () => {
             if (actor.hover && actor.visible) {
                 this._tooltipTarget = target;
-                this._tooltip.text = conditions;
+                this._tooltip.text = target.conditions;
                 this._tooltip.visible = true;
                 this._positionTooltip(target);
             } else if (this._tooltipTarget === target) {
@@ -487,7 +525,18 @@ export default class DesktopWeatherExtension extends Extension {
                     const roundedWind = Math.round(weather.windSpeed);
                     const displayedWind = this._currentIsWindy && !this._isWindy(roundedWind, weather.windUnit)
                         ? weather.windSpeed : roundedWind;
-                    this._details.text = `Feels like ${Math.round(weather.feelsLike)}° · Humidity ${weather.humidity}%\nWind toward ${this._windDirectionForDegrees(weather.windDirection)} · ${displayedWind} ${weather.windUnit}\nSunrise ${weather.sunrise} · Sunset ${weather.sunset}`;
+                    const stats = {
+                        feelsLike: ['FEELS LIKE', `${Math.round(weather.feelsLike)}°`],
+                        humidity: ['HUMIDITY', `${weather.humidity}%`],
+                        wind: [`WIND TO ${this._windDirectionForDegrees(weather.windDirection)}`,
+                            `${displayedWind} ${weather.windUnit}`],
+                    };
+                    this._forecastTargets.find(target => target.mode === 'current').conditions =
+                        `Sunrise ${weather.sunrise}\nSunset ${weather.sunset}`;
+                    for (const [key, [caption, value]] of Object.entries(stats)) {
+                        this._stats[key].caption.text = caption;
+                        this._stats[key].value.text = value;
+                    }
                     this._updateHourly(weather.hourly, weather.windUnit);
                     this._updateDaily(weather.daily, weather.windUnit);
                     this._status.text = 'Open-Meteo · Updated ' +
@@ -672,9 +721,11 @@ export default class DesktopWeatherExtension extends Extension {
             this._weatherIcon.icon_name = this._weatherIconForCode(
                 this._currentWeatherCode ?? -1, 'large', this._currentIsDay ?? true,
                 this._currentIsWindy ?? false);
-        for (const target of this._forecastTargets)
-            target.icon.icon_name = this._weatherIconForCode(
-                target.weatherCode, 'small', target.isDay, target.isWindy);
+        for (const target of this._forecastTargets) {
+            if (target.mode !== 'current')
+                target.icon.icon_name = this._weatherIconForCode(
+                    target.weatherCode, 'small', target.isDay, target.isWindy);
+        }
     }
 
     _showError(error) {

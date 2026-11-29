@@ -37,7 +37,26 @@
 
 .desktop-weather-details {
     padding-top: 10px;
-    font-size: 13px;
+}
+
+.desktop-weather-stat-row {
+    spacing: 8px;
+}
+
+.desktop-weather-stat {
+    spacing: 1px;
+    padding: 4px 0;
+}
+
+.desktop-weather-stat-caption {
+    color: #9fb0c3;
+    font-size: 9px;
+    font-weight: bold;
+}
+
+.desktop-weather-stat-value {
+    font-size: 15px;
+    font-weight: bold;
 }
 
 .desktop-weather-forecast-tabs {
