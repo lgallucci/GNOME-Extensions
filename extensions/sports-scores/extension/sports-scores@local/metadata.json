@@ -1,0 +1,6 @@
+{
+  "uuid": "sports-scores@local",
+  "name": "Sports Scores",
+  "description": "Desktop scores for favorite teams and PGA Tour leaders",
+  "shell-version": ["46"]
+}

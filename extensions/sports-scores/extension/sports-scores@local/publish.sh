@@ -1,0 +1,78 @@
+#!/bin/sh
+set -eu
+
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+uuid=sports-scores@local
+case "${XDG_DATA_HOME:-}" in
+    /*) data_dir=$XDG_DATA_HOME ;;
+    *) data_dir="$HOME/.local/share" ;;
+esac
+extension_dir="$data_dir/gnome-shell/extensions/$uuid"
+
+if ! grep -Fq "from './scores.js';" "$source_dir/widget.js"; then
+    echo "Could not find the scores module import in widget.js." >&2
+    exit 1
+fi
+
+mkdir -p "$extension_dir"
+if gnome-extensions info "$uuid" >/dev/null 2>&1; then
+    gnome-extensions disable "$uuid"
+    count=0
+    while :; do
+        info=$(LC_ALL=C gnome-extensions info "$uuid")
+        case "$info" in
+            *"State: INACTIVE"*|*"State: INITIALIZED"*) break ;;
+        esac
+        count=$((count + 1))
+        if [ "$count" -ge 20 ]; then
+            echo "Timed out waiting for $uuid to disable." >&2
+            exit 1
+        fi
+        sleep 0.5
+    done
+fi
+
+scores_hash=$(sha256sum "$source_dir/scores.js")
+scores_hash=${scores_hash%% *}
+widget_hash=$(sha256sum "$source_dir/widget.js")
+widget_hash=${widget_hash%% *}
+module_hash=$(printf '%s %s' "$widget_hash" "$scores_hash" | sha256sum)
+module_hash=${module_hash%% *}
+scores_name="scores-$scores_hash.js"
+module_name="widget-$module_hash.js"
+cp "$source_dir/metadata.json" "$source_dir/extension.js" "$source_dir/stylesheet.css" "$extension_dir/"
+cp "$source_dir/scores.js" "$extension_dir/$scores_name"
+sed "s|from './scores.js'|from './$scores_name'|" "$source_dir/widget.js" > "$extension_dir/$module_name"
+printf '%s\n' "$module_name" > "$extension_dir/widget-module"
+rm -f -- "$extension_dir/active-widget"
+
+if ! gnome-extensions info "$uuid" >/dev/null 2>&1; then
+    echo "Extension installed but not yet discovered. Log out and back in, then run this script again." >&2
+    exit 1
+fi
+
+gnome-extensions enable "$uuid"
+count=0
+while :; do
+    info=$(LC_ALL=C gnome-extensions info "$uuid")
+    case "$info" in
+        *"State: ACTIVE"*) break ;;
+        *"State: ERROR"*)
+            echo "Failed to enable $uuid; inspect GNOME Shell logs." >&2
+            exit 1 ;;
+    esac
+    count=$((count + 1))
+    if [ "$count" -ge 20 ]; then
+        echo "Timed out waiting for $uuid to enable; inspect GNOME Shell logs." >&2
+        exit 1
+    fi
+    sleep 0.5
+done
+
+if [ ! -f "$extension_dir/active-widget" ] ||
+    [ "$(cat "$extension_dir/active-widget")" != "$module_name" ]; then
+    echo "The updated loader has not run. Log out and back in, then run this script again." >&2
+    exit 1
+fi
+
+echo "Sports Scores published and reloaded."

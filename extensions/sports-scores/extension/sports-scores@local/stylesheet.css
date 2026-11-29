@@ -1,0 +1,31 @@
+.sports-scores {
+    background-color: rgba(25, 30, 40, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 18px;
+    padding: 18px 22px;
+    color: #ffffff;
+    min-width: 260px;
+}
+
+.sports-scores-title {
+    font-size: 15px;
+    font-weight: bold;
+}
+
+.sports-scores-section {
+    padding-top: 10px;
+    spacing: 3px;
+}
+
+.sports-scores-league {
+    font-weight: bold;
+}
+
+.sports-scores-line {
+    font-size: 12px;
+}
+
+.sports-scores-error {
+    color: #ffb4a9;
+    font-size: 11px;
+}
