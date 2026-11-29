@@ -29,6 +29,20 @@
     spacing: 3px;
 }
 
+.sports-scores-upcoming {
+    padding: 3px 5px;
+    spacing: 5px;
+}
+
+.sports-scores-upcoming .sports-scores-abbreviation {
+    font-size: 12px;
+}
+
+.sports-scores-upcoming .sports-scores-status {
+    font-size: 10px;
+    padding: 0 0 0 3px;
+}
+
 .sports-scores-team, .sports-scores-leader {
     background-color: rgba(255, 255, 255, 0.06);
     border-radius: 3px;

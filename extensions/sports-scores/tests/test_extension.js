@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {LEAGUES, MLB_PREVIEW_DATA, PGA_PREVIEW_DATA, golfScores, teamScores} from '../extension/sports-scores@local/scores.js';
+import {LEAGUES, MLB_PREVIEW_DATA, PGA_PREVIEW_DATA, golfScores, nextGame, pendingTeams, teamScores, withNextGames} from '../extension/sports-scores@local/scores.js';
 
 const root = Gio.File.new_for_path(System.programInvocationName).get_parent().get_parent();
 const file = root.get_child('extension').get_child('sports-scores@local').get_child('widget.js');
@@ -69,10 +69,10 @@ const cancellables = {
 };
 const makeExtension = leagues => new Function(
     'Clutter', 'Gio', 'GLib', 'Soup', 'St', 'Extension', 'Main',
-    'LEAGUES', 'golfScores', 'teamScores', 'global', source)(
+    'LEAGUES', 'golfScores', 'teamScores', 'pendingTeams', 'nextGame', 'withNextGames', 'global', source)(
     {ActorAlign: {CENTER: 0}}, cancellables, timers, soup,
     {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor}, class {}, main,
-    leagues, golfScores, teamScores, shellGlobal);
+    leagues, golfScores, teamScores, pendingTeams, nextGame, withNextGames, shellGlobal);
 
 const Extension = makeExtension({
     ...LEAGUES,
@@ -87,16 +87,33 @@ const firstSession = extension._session;
 assert(firstSession.requests.length === 3, 'Each league should start one request');
 extension._refresh();
 assert(firstSession.requests.length === 3, 'Refresh should not overlap pending requests');
-const request = firstSession.requests[0];
-request.callback(firstSession, {events: []});
+const lastRequest = (session, url) =>
+    session.requests.findLast(item => item.message.url === url);
+lastRequest(firstSession, LEAGUES.NFL.url).callback(firstSession, {events: []});
 assert(!extension._sections.NFL.visible && extension._widget.visible,
-    'An empty scoreboard should hide its sport but not other sports');
+    'An empty scoreboard should hide its sport until a next game is known');
+const bearsSchedule = LEAGUES.NFL.schedules['Chicago Bears'];
+lastRequest(firstSession, bearsSchedule).callback(firstSession, {events: [{
+    id: '9', date: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString(), shortName: 'JAX @ CHI',
+    competitions: [{
+        status: {type: {state: 'pre', shortDetail: '12/6 - 1:00 PM EST'}},
+        competitors: [{homeAway: 'home', team: {}}, {homeAway: 'away', team: {}}],
+    }],
+}]});
+const nextCard = extension._sections.NFL.children[1];
+assert(extension._sections.NFL.visible && nextCard.children[0].text === 'Next:' && nextCard.children[2].text === 'JAX' &&
+    nextCard.children[5].text === 'CHI' && nextCard.children.length === 7,
+    'A team without a game today should show its next scheduled game');
 extension._refresh();
-const retry = firstSession.requests[3];
-retry.callback(firstSession, new Error('test network error'));
-assert(extension._sections.NFL.visible &&
-    extension._sections.NFL.children[1].text === 'Update failed',
-    'A failed refresh after an empty result should show an error');
+lastRequest(firstSession, LEAGUES.NFL.url).callback(firstSession, {events: []});
+assert(firstSession.requests.filter(item => item.message.url === bearsSchedule).length === 1 &&
+    extension._sections.NFL.children[1].children[0].text === 'Next:',
+    'A recently loaded schedule should be reused');
+extension._refresh();
+lastRequest(firstSession, LEAGUES.NFL.url).callback(firstSession, new Error('test network error'));
+assert(extension._sections.NFL.children[1].children[0].text === 'Next:' &&
+    extension._sections.NFL.children[2].text.includes('previous scores'),
+    'A failed refresh should retain the last successful result');
 const game = {events: [{competitions: [{
     status: {type: {state: 'in', shortDetail: 'Q2'}},
     competitors: [
@@ -108,8 +125,7 @@ const game = {events: [{competitions: [{
     ],
 }]}]};
 extension._refresh();
-const gameRequest = firstSession.requests[4];
-gameRequest.callback(firstSession, game);
+lastRequest(firstSession, LEAGUES.NFL.url).callback(firstSession, game);
 const section = extension._sections.NFL;
 const matchup = section.children[1];
 const logo = matchup.children[0].children[0];
@@ -121,13 +137,13 @@ assert(section.visible && matchup.children[0].children[1].text === 'CHI' &&
     matchup.children[1].children[3].child.text === '3' && matchup.children[2].text === 'Q2',
     'A game should render separate away and home score rows and a status');
 assert(logo.icon_name === 'image-missing-symbolic', 'A missing logo should have a placeholder');
-const logoRequest = firstSession.requests[5];
-assert(logoRequest.message.url === 'https://a.espncdn.com/bears.png',
-    'A team logo should be requested');
+const logoRequest = lastRequest(firstSession, 'https://a.espncdn.com/bears.png');
+assert(logoRequest, 'A team logo should be requested');
 logoRequest.callback(firstSession, {image: true});
 assert(logo.gicon !== undefined, 'A successful logo request should update the icon');
+const requestCount = firstSession.requests.length;
 extension._render('NFL', extension._results.NFL);
-assert(firstSession.requests.length === 6 &&
+assert(firstSession.requests.length === requestCount &&
     extension._sections.NFL.children[1].children[0].children[0].gicon !== undefined,
     'A cached logo should be reused when results are rendered again');
 extension._render('NFL', extension._results.NFL, true);
@@ -138,20 +154,20 @@ const waitingIcon = new Actor();
 const anotherIcon = new Actor();
 extension._loadLogo('https://a.espncdn.com/other.png', waitingIcon);
 extension._loadLogo('https://a.espncdn.com/other.png', anotherIcon);
-assert(firstSession.requests.length === 7, 'Concurrent logo requests should be shared');
+assert(firstSession.requests.length === requestCount + 1, 'Concurrent logo requests should be shared');
 waitingIcon.destroy();
-firstSession.requests[6].callback(firstSession, new Error('test logo error'));
+lastRequest(firstSession, 'https://a.espncdn.com/other.png').callback(firstSession, new Error('test logo error'));
 assert(!waitingIcon.gicon && !anotherIcon.gicon, 'A failed logo should retain the placeholder');
 extension._loadLogo('https://a.espncdn.com/other.png', anotherIcon);
-assert(firstSession.requests.length === 8, 'A failed logo should be retried on a later render');
+assert(firstSession.requests.length === requestCount + 2, 'A failed logo should be retried on a later render');
 const destroyedIcon = new Actor();
 extension._loadLogo('https://a.espncdn.com/other.png', destroyedIcon);
 destroyedIcon.destroy();
-firstSession.requests[7].callback(firstSession, {image: true});
+lastRequest(firstSession, 'https://a.espncdn.com/other.png').callback(firstSession, {image: true});
 assert(anotherIcon.gicon !== undefined && destroyedIcon.gicon === undefined,
     'A completed shared request should update only surviving icons');
 extension._loadLogo('https://example.com/logo.png', new Actor());
-assert(firstSession.requests.length === 8, 'Logos from unexpected hosts should not be fetched');
+assert(firstSession.requests.length === requestCount + 2, 'Logos from unexpected hosts should not be fetched');
 firstSession.requests[2].callback(firstSession, {events: [{
     name: 'Upcoming', competitions: [{status: {type: {state: 'pre'}}}],
 }]});
@@ -185,10 +201,9 @@ extension._render('NFL', [{
     status: 'Dec 1, 7:00 PM',
 }]);
 const upcomingCard = extension._sections.NFL.children[1];
-assert(upcomingCard.children[0].children.length === 3 &&
-    upcomingCard.children[1].children.length === 3 &&
-    upcomingCard.children[2].text === 'Dec 1, 7:00 PM',
-    'Upcoming games should show the scheduled time without placeholder scores');
+assert(upcomingCard.children.length === 6 && upcomingCard.children[1].text === 'CHI' &&
+    upcomingCard.children[4].text === 'OTH' && upcomingCard.children[5].text === 'Dec 1, 7:00 PM',
+    'Upcoming games should fit on one line without placeholder scores');
 extension.disable();
 extension.enable();
 firstSession.requests[1].callback(firstSession, {events: []});

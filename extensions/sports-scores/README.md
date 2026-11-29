@@ -13,9 +13,10 @@ data instead of live scores. Set them to `false` to restore live scores.
 Live scores come from ESPN's unofficial public scoreboard endpoints, without an
 API key, and refresh every five minutes. These endpoints may change or become
 unavailable. The widget shows the games and tournaments returned by each
-endpoint's default scoreboard; it does not search for past or future games.
-Sports with no games or tournaments in the scoreboard are hidden until data
-appears. PGA tournaments are hidden until they start and have leaderboard
+endpoint's default scoreboard. For NFL and MLB favorites whose game is finished
+or absent today, the team's schedule is fetched (cached for one hour) and the
+next game is shown as a leading "Next:" label below any finished game, only if it is within three weeks. Sports with nothing to show are
+hidden until data appears. PGA tournaments are hidden until they start and have leaderboard
 scores. Loading and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.
 Details are logged to `journalctl --user -b /usr/bin/gnome-shell`.

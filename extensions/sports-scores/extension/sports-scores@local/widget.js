@@ -7,9 +7,10 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {LEAGUES, golfScores, teamScores} from './scores.js';
+import {LEAGUES, golfScores, nextGame, pendingTeams, teamScores, withNextGames} from './scores.js';
 
 const REFRESH_SECONDS = 5 * 60;
+const SCHEDULE_CACHE_MS = 60 * 60 * 1000;
 
 export default class SportsScoresExtension extends Extension {
     enable() {
@@ -18,6 +19,10 @@ export default class SportsScoresExtension extends Extension {
         this._session = new Soup.Session({timeout: 20});
         this._pending = new Set();
         this._results = {};
+        this._games = {};
+        this._next = {};
+        this._generations = {};
+        this._schedules = new Map();
         this._logos = new Map();
         this._widget = new St.BoxLayout({
             style_class: 'sports-scores',
@@ -75,17 +80,34 @@ export default class SportsScoresExtension extends Extension {
         }));
     }
 
-    _team(parent, team, location) {
-        const box = new St.BoxLayout({style_class: 'sports-scores-team'});
+    _logo(team, size) {
         const icon = new St.Icon({
             icon_name: 'image-missing-symbolic',
             fallback_icon_name: 'image-missing-symbolic',
-            icon_size: 24,
+            icon_size: size,
             style_class: 'sports-scores-logo',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        box.add_child(icon);
         this._loadLogo(team.logo, icon);
+        return icon;
+    }
+
+    _upcoming(parent, game) {
+        const line = new St.BoxLayout({style_class: 'sports-scores-game sports-scores-upcoming'});
+        if (game.next)
+            this._label(line, 'Next:', 'sports-scores-location');
+        line.add_child(this._logo(game.away, 18));
+        this._label(line, game.away.abbreviation, 'sports-scores-abbreviation');
+        this._label(line, '@', 'sports-scores-location');
+        line.add_child(this._logo(game.home, 18));
+        this._label(line, game.home.abbreviation, 'sports-scores-abbreviation');
+        this._label(line, game.status, 'sports-scores-status');
+        parent.add_child(line);
+    }
+
+    _team(parent, team, location) {
+        const box = new St.BoxLayout({style_class: 'sports-scores-team'});
+        box.add_child(this._logo(team, 24));
         box.add_child(new St.Label({
             style_class: 'sports-scores-abbreviation',
             text: team.abbreviation,
@@ -169,6 +191,10 @@ export default class SportsScoresExtension extends Extension {
             }
         } else {
             for (const game of results) {
+                if (game.away.score === null && game.home.score === null) {
+                    this._upcoming(section, game);
+                    continue;
+                }
                 const matchup = new St.BoxLayout({
                     style_class: 'sports-scores-game',
                     vertical: true,
@@ -185,6 +211,56 @@ export default class SportsScoresExtension extends Extension {
                 text: this._results[name]?.length ?
                     'Update failed; showing previous scores' : 'Update failed',
             }));
+    }
+
+    _showGames(name) {
+        this._results[name] = withNextGames(this._games[name], this._next[name]);
+        this._render(name, this._results[name]);
+    }
+
+    _loadSchedule(url, callback) {
+        const cached = this._schedules.get(url);
+        if (cached && Date.now() - cached.time < SCHEDULE_CACHE_MS) {
+            callback(cached.data);
+            return;
+        }
+        const message = Soup.Message.new('GET', url);
+        const cancellable = this._cancellable;
+        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
+            cancellable, (session, result) => {
+                if (!this._enabled || cancellable !== this._cancellable)
+                    return;
+                try {
+                    const bytes = session.send_and_read_finish(result);
+                    if (message.get_status() !== Soup.Status.OK)
+                        throw new Error(`HTTP ${message.get_status()}`);
+                    const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
+                    this._schedules.set(url, {time: Date.now(), data});
+                    callback(data);
+                } catch (error) {
+                    console.error(`Sports Scores: schedule update failed: ${error.message}`);
+                }
+            });
+    }
+
+    _loadNextGames(name, league, teams) {
+        const generation = this._generations[name];
+        for (const team of teams) {
+            this._loadSchedule(league.schedules[team], data => {
+                if (generation !== this._generations[name])
+                    return;
+                try {
+                    const game = nextGame(data);
+                    if (game)
+                        this._next[name][team] = game;
+                    else
+                        delete this._next[name][team];
+                    this._showGames(name);
+                } catch (error) {
+                    console.error(`Sports Scores: ${name} schedule is invalid: ${error.message}`);
+                }
+            });
+        }
     }
 
     _refresh() {
@@ -209,10 +285,21 @@ export default class SportsScoresExtension extends Extension {
                         if (message.get_status() !== Soup.Status.OK)
                             throw new Error(`HTTP ${message.get_status()}`);
                         const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-                        const results = name === 'PGA' ? golfScores(data) :
-                            teamScores(data, league.teams);
-                        this._results[name] = results;
-                        this._render(name, results);
+                        if (name === 'PGA') {
+                            this._results[name] = golfScores(data);
+                            this._render(name, this._results[name]);
+                        } else {
+                            const games = teamScores(data, league.teams);
+                            const teams = pendingTeams(games, league.teams);
+                            // Keep earlier next games while their schedules reload.
+                            this._next[name] = Object.fromEntries(
+                                Object.entries(this._next[name] ?? {})
+                                    .filter(([team]) => teams.includes(team)));
+                            this._games[name] = games;
+                            this._generations[name] = (this._generations[name] ?? 0) + 1;
+                            this._showGames(name);
+                            this._loadNextGames(name, league, teams);
+                        }
                     } catch (error) {
                         console.error(`Sports Scores: ${name} update failed: ${error.message}`);
                         this._render(name, this._results[name] ?? null, true);
