@@ -1,10 +1,12 @@
 # Sports Scores
 
-A non-interactive, stationary score ticker for GNOME Shell 46. It appears in the
-upper-left corner of the primary monitor, behind application windows, with each
-sport stacked vertically. Desktop icons may overlap it. Its scorebug-style
-cards show team logos and scores for the Chicago Bears, Chicago Cubs, and
-Chicago White Sox, plus up to five PGA Tour leaderboard entries per tournament.
+A stationary score ticker for GNOME Shell 46. It appears in the upper-left
+corner of the first secondary monitor, or the primary monitor if there is no
+secondary monitor, behind application windows, with each sport stacked
+vertically. Desktop icons may overlap it. Its scorebug-style
+cards show team logos and scores for selected NFL and MLB teams, plus up to
+five PGA Tour leaderboard entries per tournament. By default, the Chicago
+Bears, Chicago Cubs, and Chicago White Sox are selected.
 
 Set `PREVIEW_NFL`, `PREVIEW_PGA` or `PREVIEW_MLB` to `true` in
 `extension/sports-scores@local/scores.js` and republish to show labeled sample
@@ -15,11 +17,12 @@ API key, and refresh every five minutes. While an MLB game is in progress, the
 unofficial MLB Stats API is also polled every 30 seconds to show the inning,
 outs, count, runners, batter, pitcher and the previous at-bat's result. While an NFL game is in progress, the NFL scoreboard is also re-read every 30 seconds to show the possession ball, down and distance, field position, red zone and last play. These endpoints may change or become
 unavailable. The widget shows the games and tournaments returned by each
-endpoint's default scoreboard. For NFL and MLB favorites without a game in
+endpoint's default scoreboard, except NFL and MLB games over three weeks away.
+For NFL and MLB favorites without a game in
 progress, the team's schedule is fetched (cached for one hour) to show the
 previous final score and, below it, the next game with a leading "Next:" label.
 Both are only shown within three weeks, and a team's game in progress replaces
-them. Sports with nothing to show are
+them. Live games appear first within each sport. Sports with nothing to show are
 hidden until data appears. PGA tournaments are hidden until they start and have leaderboard
 scores. Loading and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.
@@ -46,9 +49,13 @@ created before this publish script, or changing the stable `extension.js`
 loader, log out and back in once before rerunning the script: GNOME Shell
 caches that loader. The script reports when it cannot confirm the updated
 widget was activated.
+If the extension is already in an error state, the script installs the update
+and enables it for the next login; log out and back in to activate it.
 
-The favorites are defined in `extension/sports-scores@local/scores.js`.
-Edit the team names there and republish to change them.
+Right-click the ticker and choose Settings to select any NFL or MLB teams to
+follow. The selection is saved automatically and applies without republishing.
+If the ticker is hidden or covered, preferences are also available in the
+Extensions app.
 
 ## Checks
 

@@ -1,5 +1,5 @@
 import {
-    attachLive, golfScores, lastGame, lastPlayText, mlbLive, wrapLines, nextGame, pendingTeams, scheduleExtras, teamScores, withNextGames,
+    LEAGUES, attachLive, golfScores, lastGame, lastPlayText, mlbLive, wrapLines, nextGame, pendingTeams, scheduleExtras, teamScores, withNextGames,
 } from '../extension/sports-scores@local/scores.js';
 
 function assert(condition, message) {
@@ -7,6 +7,18 @@ function assert(condition, message) {
         throw new Error(message);
 }
 
+for (const [league, count, sport] of [['NFL', 32, 'football/nfl'], ['MLB', 30, 'baseball/mlb']]) {
+    const {teams, schedules} = LEAGUES[league];
+    assert(teams.length === count && new Set(teams).size === count &&
+        Object.keys(schedules).length === count &&
+        new Set(Object.values(schedules)).size === count &&
+        teams.every(team => schedules[team]?.startsWith(
+            `https://site.api.espn.com/apis/site/v2/sports/${sport}/teams/`)),
+    `${league} must have one unique schedule for every team`);
+}
+assert(LEAGUES.NFL.schedules['Green Bay Packers'].endsWith('/9/schedule') &&
+    LEAGUES.MLB.schedules.Athletics.endsWith('/11/schedule'),
+'Newly supported teams must use their ESPN schedule IDs');
 const game = (away, home, state = 'post') => ({
     id: `${away}-${home}`,
     date: '2026-06-01T22:40:00Z',
@@ -21,6 +33,10 @@ const game = (away, home, state = 'post') => ({
         ],
     }],
 });
+
+assert(teamScores({events: [game('Green Bay Packers', 'Other')]},
+    ['Green Bay Packers']).length === 1,
+'A newly supported team should match ESPN scoreboard games');
 
 const data = {events: [
     game('Chicago Cubs', 'Chicago White Sox'),
@@ -37,6 +53,25 @@ assert(teamScores({events: []}, ['Chicago Bears']).length === 0,
 const upcoming = teamScores({events: [game('Chicago Cubs', 'Other', 'pre')]}, ['Chicago Cubs']);
 assert(upcoming[0].away.score === null && upcoming[0].home.score === null,
     'Upcoming games should not show placeholder scores');
+
+const offseasonNow = Date.parse('2026-11-29T12:00:00Z');
+const springTraining = {...game('Chicago Cubs', 'Other', 'pre'), date: '2027-02-19T20:05:00Z'};
+const nearGame = {...springTraining, date: '2026-12-20T12:00:00Z'};
+const beyondWindow = {...springTraining, date: '2026-12-20T12:00:00.001Z'};
+assert(teamScores({events: [springTraining, beyondWindow, nearGame]},
+    ['Chicago Cubs'], offseasonNow).length === 1,
+'Upcoming scoreboard games should be shown only within three weeks, including the boundary');
+assert(teamScores({events: [{...springTraining, competitions: [{
+    ...springTraining.competitions[0], status: {type: {state: 'in', shortDetail: 'Live'}},
+}]}]}, ['Chicago Cubs'], offseasonNow).length === 1,
+'The upcoming-game window should not hide live games');
+let badUpcomingDate = false;
+try {
+    teamScores({events: [{...springTraining, date: 'invalid'}]}, ['Chicago Cubs'], offseasonNow);
+} catch (error) {
+    badUpcomingDate = true;
+}
+assert(badUpcomingDate, 'An upcoming scoreboard game with an invalid date should fail explicitly');
 
 const favorites = ['Chicago Cubs', 'Chicago White Sox', 'Chicago Bears'];
 assert(pendingTeams(games, favorites).join() === favorites.join() &&
@@ -125,6 +160,14 @@ assert(withNextGames(games, {}).length === 1, 'A finished game should remain wit
 assert(withNextGames(games, {'Chicago Cubs': {next}, 'Chicago White Sox': {next}}).length === 2,
     'A next game shared by two favorites should appear once');
 
+const liveFirst = asGame('in', 'live-1');
+const liveSecond = asGame('in', 'live-2');
+const finished = asGame('post', 'finished');
+const ordered = withNextGames([today, liveFirst, finished, liveSecond], {
+    'Chicago Cubs': {previous, next: {...next, id: 'next'}},
+});
+assert(ordered.map(item => item.id).join() === 'live-1,live-2,2,3,finished,next',
+    'Live games should precede previous finals and other games, preserving their relative order');
 
 const statsGame = (state, extra = {}) => ({
     gamePk: 5,

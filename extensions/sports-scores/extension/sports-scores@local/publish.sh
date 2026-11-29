@@ -15,6 +15,7 @@ if ! grep -Fq "from './scores.js';" "$source_dir/widget.js"; then
 fi
 
 mkdir -p "$extension_dir"
+restart_required=no
 if gnome-extensions info "$uuid" >/dev/null 2>&1; then
     gnome-extensions disable "$uuid"
     count=0
@@ -22,6 +23,11 @@ if gnome-extensions info "$uuid" >/dev/null 2>&1; then
         info=$(LC_ALL=C gnome-extensions info "$uuid")
         case "$info" in
             *"State: INACTIVE"*|*"State: INITIALIZED"*) break ;;
+        esac
+        case "$info" in
+            *"Enabled: No"*"State: ERROR"*|*"State: ERROR"*"Enabled: No"*)
+                restart_required=yes
+                break ;;
         esac
         count=$((count + 1))
         if [ "$count" -ge 20 ]; then
@@ -40,7 +46,10 @@ module_hash=$(printf '%s %s' "$widget_hash" "$scores_hash" | sha256sum)
 module_hash=${module_hash%% *}
 scores_name="scores-$scores_hash.js"
 module_name="widget-$module_hash.js"
-cp "$source_dir/metadata.json" "$source_dir/extension.js" "$source_dir/stylesheet.css" "$extension_dir/"
+cp "$source_dir/metadata.json" "$source_dir/extension.js" "$source_dir/prefs.js" \
+    "$source_dir/scores.js" "$source_dir/stylesheet.css" "$extension_dir/"
+mkdir -p "$extension_dir/schemas"
+glib-compile-schemas --strict --targetdir="$extension_dir/schemas" "$source_dir/schemas"
 cp "$source_dir/scores.js" "$extension_dir/$scores_name"
 sed "s|from './scores.js'|from './$scores_name'|" "$source_dir/widget.js" > "$extension_dir/$module_name"
 printf '%s\n' "$module_name" > "$extension_dir/widget-module"
@@ -52,6 +61,10 @@ if ! gnome-extensions info "$uuid" >/dev/null 2>&1; then
 fi
 
 gnome-extensions enable "$uuid"
+if [ "$restart_required" = yes ]; then
+    echo "Update installed, but $uuid is in an error state. Log out and back in to activate it." >&2
+    exit 1
+fi
 count=0
 while :; do
     info=$(LC_ALL=C gnome-extensions info "$uuid")

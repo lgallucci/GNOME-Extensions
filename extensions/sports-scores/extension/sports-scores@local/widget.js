@@ -6,6 +6,7 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {LEAGUES, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
 
@@ -21,6 +22,15 @@ const SCHEDULE_CACHE_MS = 60 * 60 * 1000;
 export default class SportsScoresExtension extends Extension {
     enable() {
         this._enabled = true;
+        this._settings = this.getSettings('org.gnome.shell.extensions.sports-scores');
+        this._leagues = Object.fromEntries(Object.entries(LEAGUES).map(([name, league]) => [
+            name, {
+                ...league,
+                ...(league.teams ? {
+                    teams: league.teams.filter(team => this._settings.get_strv('teams').includes(team)),
+                } : {}),
+            },
+        ]));
         this._cancellable = new Gio.Cancellable();
         this._session = new Soup.Session({timeout: 20});
         this._pending = new Set();
@@ -35,7 +45,19 @@ export default class SportsScoresExtension extends Extension {
         this._widget = new St.BoxLayout({
             style_class: 'sports-scores',
             vertical: true,
-            reactive: false,
+            reactive: true,
+        });
+        this._menu = new PopupMenu.PopupMenu(this._widget, 0, St.Side.LEFT);
+        this._menu.addAction('Settings', () => this.openPreferences());
+        Main.uiGroup.add_child(this._menu.actor);
+        this._menu.actor.hide();
+        this._menuManager = new PopupMenu.PopupMenuManager(this._widget);
+        this._menuManager.addMenu(this._menu);
+        this._widget.connect('button-press-event', (_actor, event) => {
+            if (event.get_button() !== 3)
+                return Clutter.EVENT_PROPAGATE;
+            this._menu.toggle();
+            return Clutter.EVENT_STOP;
         });
         this._sections = {};
         for (const name of Object.keys(LEAGUES)) {
@@ -53,6 +75,7 @@ export default class SportsScoresExtension extends Extension {
         this._workareasChangedId = global.display.connect('workareas-changed',
             () => this._position());
         this._position();
+        this._settingsChangedId = this._settings.connect('changed::teams', () => this._updateTeams());
         this._refresh();
         this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_SECONDS, () => {
             this._refresh();
@@ -68,9 +91,33 @@ export default class SportsScoresExtension extends Extension {
     _position() {
         if (!Main.layoutManager.primaryMonitor)
             return;
+        const secondaryIndex = Main.layoutManager.monitors.findIndex(
+            (_monitor, index) => index !== Main.layoutManager.primaryIndex);
+        const index = secondaryIndex >= 0 ? secondaryIndex : Main.layoutManager.primaryIndex;
         const area = global.workspace_manager.get_active_workspace()
-            .get_work_area_for_monitor(Main.layoutManager.primaryIndex);
+            .get_work_area_for_monitor(index);
         this._widget.set_position(area.x + 24, area.y + 24);
+    }
+
+    _updateTeams() {
+        const selected = this._settings.get_strv('teams');
+        for (const name of ['NFL', 'MLB']) {
+            const league = this._leagues[name];
+            const teams = LEAGUES[name].teams.filter(team => selected.includes(team));
+            if (teams.length === league.teams.length &&
+                teams.every((team, index) => team === league.teams[index]))
+                continue;
+            league.teams = teams;
+            this._games[name] = [];
+            this._extras[name] = {};
+            this._live[name] = {};
+            this._results[name] = [];
+            this._generations[name] = (this._generations[name] ?? 0) + 1;
+            if (teams.length)
+                this._refreshLeague(name, league);
+            else
+                this._render(name, []);
+        }
     }
 
     _label(parent, text, style, xAlign = Clutter.ActorAlign.FILL) {
@@ -376,7 +423,7 @@ export default class SportsScoresExtension extends Extension {
     // Leagues without a dedicated live endpoint (NFL) re-read their scoreboard, which
     // carries the game situation; that only happens from the timer to avoid a refresh loop.
     _refreshLive(fromTimer = false) {
-        for (const [name, league] of Object.entries(LEAGUES)) {
+        for (const [name, league] of Object.entries(this._leagues)) {
             const key = `${name}:live`;
             if (league.preview || name === 'PGA' ||
                 !this._games[name]?.some(game => game.state === 'in'))
@@ -403,8 +450,11 @@ export default class SportsScoresExtension extends Extension {
                         this._live[name] = mlbLive(
                             JSON.parse(new TextDecoder().decode(bytes.get_data())));
                         this._showGames(name);
-                        for (const info of Object.values(this._live[name]))
-                            this._refreshLastPlay(name, league, info.gamePk);
+                        for (const game of this._games[name]) {
+                            const info = game.state === 'in' && this._live[name][game.teams[0]];
+                            if (info)
+                                this._refreshLastPlay(name, league, info.gamePk);
+                        }
                     } catch (error) {
                         console.error(`Sports Scores: ${name} live update failed: ${error.message}`);
                     }
@@ -480,10 +530,13 @@ export default class SportsScoresExtension extends Extension {
     }
 
     _refresh() {
-        for (const [name, league] of Object.entries(LEAGUES)) {
+        for (const [name, league] of Object.entries(this._leagues)) {
             if (league.preview) {
                 this._results[name] = league.preview;
                 this._render(name, league.preview);
+            } else if (league.teams && league.teams.length === 0) {
+                this._results[name] = [];
+                this._render(name, []);
             } else {
                 this._refreshLeague(name, league);
             }
@@ -531,12 +584,14 @@ export default class SportsScoresExtension extends Extension {
 
     disable() {
         this._enabled = false;
+        this._settings.disconnect(this._settingsChangedId);
         this._cancellable.cancel();
         this._session.abort();
         GLib.source_remove(this._timerId);
         GLib.source_remove(this._liveTimerId);
         Main.layoutManager.disconnect(this._monitorsChangedId);
         global.display.disconnect(this._workareasChangedId);
+        this._menu.destroy();
         this._widget.destroy();
     }
 }

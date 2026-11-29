@@ -208,11 +208,17 @@ export default class DesktopWeatherExtension extends Extension {
         }
     }
 
+    _monitorIndex() {
+        const secondaryIndex = Main.layoutManager.monitors.findIndex(
+            (_monitor, index) => index !== Main.layoutManager.primaryIndex);
+        return secondaryIndex >= 0 ? secondaryIndex : Main.layoutManager.primaryIndex;
+    }
+
     _position() {
         if (!this._widget || !Main.layoutManager.primaryMonitor)
             return;
 
-        const index = Main.layoutManager.primaryIndex;
+        const index = this._monitorIndex();
         const area = global.workspace_manager.get_active_workspace().get_work_area_for_monitor(index);
         const x = Math.max(area.x, area.x + area.width - this._widget.width - 24);
         this._widget.set_position(x, area.y + 24);
@@ -263,7 +269,7 @@ export default class DesktopWeatherExtension extends Extension {
         if (!Main.layoutManager.primaryMonitor)
             return;
         const area = global.workspace_manager.get_active_workspace()
-            .get_work_area_for_monitor(Main.layoutManager.primaryIndex);
+            .get_work_area_for_monitor(this._monitorIndex());
         const [, width] = this._tooltip.get_preferred_width(-1);
         const [, height] = this._tooltip.get_preferred_height(width);
         if (target.mode === 'current') {

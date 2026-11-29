@@ -49,23 +49,48 @@ export const PGA_PREVIEW_DATA = [{
     ],
 }];
 
+function teamConfig(sport, ids) {
+    return {
+        teams: Object.keys(ids),
+        schedules: Object.fromEntries(Object.entries(ids).map(([team, id]) => [
+            team, `https://site.api.espn.com/apis/site/v2/sports/${sport}/teams/${id}/schedule`,
+        ])),
+    };
+}
+
 export const LEAGUES = {
     NFL: {
         url: 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard',
-        teams: ['Chicago Bears'],
+        ...teamConfig('football/nfl', {
+            'Arizona Cardinals': 22, 'Atlanta Falcons': 1, 'Baltimore Ravens': 33,
+            'Buffalo Bills': 2, 'Carolina Panthers': 29, 'Chicago Bears': 3,
+            'Cincinnati Bengals': 4, 'Cleveland Browns': 5, 'Dallas Cowboys': 6,
+            'Denver Broncos': 7, 'Detroit Lions': 8, 'Green Bay Packers': 9,
+            'Houston Texans': 34, 'Indianapolis Colts': 11, 'Jacksonville Jaguars': 30,
+            'Kansas City Chiefs': 12, 'Las Vegas Raiders': 13, 'Los Angeles Chargers': 24,
+            'Los Angeles Rams': 14, 'Miami Dolphins': 15, 'Minnesota Vikings': 16,
+            'New England Patriots': 17, 'New Orleans Saints': 18, 'New York Giants': 19,
+            'New York Jets': 20, 'Philadelphia Eagles': 21, 'Pittsburgh Steelers': 23,
+            'San Francisco 49ers': 25, 'Seattle Seahawks': 26, 'Tampa Bay Buccaneers': 27,
+            'Tennessee Titans': 10, 'Washington Commanders': 28,
+        }),
         preview: PREVIEW_NFL ? NFL_PREVIEW_DATA : null,
-        schedules: {
-            'Chicago Bears': 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/3/schedule',
-        },
     },
     MLB: {
         url: 'https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard',
-        teams: ['Chicago Cubs', 'Chicago White Sox'],
-        schedules: {
-            'Chicago Cubs': 'https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams/16/schedule',
-            'Chicago White Sox': 'https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams/4/schedule',
-        },
-        liveUrl: 'https://statsapi.mlb.com/api/v1/schedule?sportId=1&teamId=112,145&hydrate=linescore',
+        ...teamConfig('baseball/mlb', {
+            'Arizona Diamondbacks': 29, 'Athletics': 11, 'Atlanta Braves': 15,
+            'Baltimore Orioles': 1, 'Boston Red Sox': 2, 'Chicago Cubs': 16,
+            'Chicago White Sox': 4, 'Cincinnati Reds': 17, 'Cleveland Guardians': 5,
+            'Colorado Rockies': 27, 'Detroit Tigers': 6, 'Houston Astros': 18,
+            'Kansas City Royals': 7, 'Los Angeles Angels': 3, 'Los Angeles Dodgers': 19,
+            'Miami Marlins': 28, 'Milwaukee Brewers': 8, 'Minnesota Twins': 9,
+            'New York Mets': 21, 'New York Yankees': 10, 'Philadelphia Phillies': 22,
+            'Pittsburgh Pirates': 23, 'San Diego Padres': 25, 'San Francisco Giants': 26,
+            'Seattle Mariners': 12, 'St. Louis Cardinals': 24, 'Tampa Bay Rays': 30,
+            'Texas Rangers': 13, 'Toronto Blue Jays': 14, 'Washington Nationals': 20,
+        }),
+        liveUrl: 'https://statsapi.mlb.com/api/v1/schedule?sportId=1&hydrate=linescore',
         playUrl: gamePk => `https://statsapi.mlb.com/api/v1.1/game/${gamePk}/feed/live` +
             '?fields=liveData,plays,allPlays,result,description,about,isComplete',
         preview: PREVIEW_MLB ? MLB_PREVIEW_DATA : null,
@@ -113,7 +138,9 @@ function footballSituation(raw, away, home) {
     };
 }
 
-export function teamScores(data, teams) {
+const GAME_WINDOW_MS = 21 * 24 * 60 * 60 * 1000;
+
+export function teamScores(data, teams, now = Date.now()) {
     const games = [];
     for (const event of eventsFrom(data)) {
         const competition = event.competitions?.[0];
@@ -122,11 +149,18 @@ export function teamScores(data, teams) {
         const competitors = competition.competitors;
         if (!competitors.some(team => teams.includes(team.team?.displayName)))
             continue;
+        const state = (competition.status?.type ?? event.status?.type)?.state;
+        if (state === 'pre') {
+            const date = new Date(event.date).getTime();
+            if (!Number.isFinite(date))
+                throw new Error('Upcoming game has an invalid date');
+            if (date - now > GAME_WINDOW_MS)
+                continue;
+        }
         const away = competitors.find(team => team.homeAway === 'away');
         const home = competitors.find(team => team.homeAway === 'home');
         if (!away?.team?.abbreviation || !home?.team?.abbreviation)
             throw new Error('Game has invalid teams');
-        const state = (competition.status?.type ?? event.status?.type)?.state;
         const describe = team => ({
             abbreviation: team.team.abbreviation,
             logo: team.team.logo,
@@ -152,8 +186,6 @@ export function pendingTeams(games, teams) {
     return teams.filter(team =>
         !games.some(game => game.state === 'in' && game.teams.includes(team)));
 }
-
-const GAME_WINDOW_MS = 21 * 24 * 60 * 60 * 1000;
 
 function scheduledGame(event, state, scoreOf, status) {
     const competition = event.competitions[0];
@@ -210,7 +242,7 @@ export function scheduleExtras(data, team, games, now = Date.now()) {
     };
 }
 
-// Shows each team's previous final before, and next game after, the scoreboard games.
+// Live games come first, followed by previous finals, other scoreboard games, and next games.
 export function withNextGames(games, extrasByTeam) {
     const ids = new Set(games.map(game => game.id));
     const extras = key => Object.values(extrasByTeam)
@@ -223,7 +255,12 @@ export function withNextGames(games, extrasByTeam) {
         });
     const previous = extras('previous');
     const next = extras('next');
-    return [...previous, ...games, ...next];
+    return [
+        ...games.filter(game => game.state === 'in'),
+        ...previous,
+        ...games.filter(game => game.state !== 'in'),
+        ...next,
+    ];
 }
 
 // Parses the MLB Stats API schedule (with linescore) into live details keyed by away team.

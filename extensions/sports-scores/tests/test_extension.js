@@ -22,8 +22,9 @@ class Actor {
         this.children = [];
     }
     add_child(child) { this.children.push(child); }
+    hide() { this.visible = false; }
     destroy_all_children() { this.children.forEach(child => child.destroy()); this.children = []; }
-    destroy() { this.destroy_all_children(); this.onDestroy?.(); }
+    destroy() { this.destroyed = true; this.destroy_all_children(); this.onDestroy?.(); }
     connect(signal, callback) {
         if (signal === 'destroy')
             this.onDestroy = callback;
@@ -35,7 +36,7 @@ class Actor {
         this.drawn = calls;
         return new Proxy({}, {get: (target, name) => () => { calls.push(name); }});
     }
-    set_position() {}
+    set_position(x, y) { Object.assign(this, {x, y}); }
 }
 class Session {
     constructor() { this.requests = []; }
@@ -54,17 +55,55 @@ const soup = {
     Message: {new: (method, url) => ({url, get_status: () => 200})},
     Status: {OK: 200},
 };
+class Settings {
+    constructor(teams = ['Chicago Bears', 'Chicago Cubs', 'Chicago White Sox']) {
+        this.teams = teams;
+        this.handlers = new Map();
+        this.nextHandler = 1;
+    }
+    get_strv() { return [...this.teams]; }
+    set_strv(key, teams) {
+        this.teams = [...teams];
+        for (const {signal, callback} of this.handlers.values()) {
+            if (signal === `changed::${key}`)
+                callback();
+        }
+    }
+    connect(signal, callback) {
+        const id = this.nextHandler++;
+        this.handlers.set(id, {signal, callback});
+        return id;
+    }
+    disconnect(id) { this.handlers.delete(id); }
+}
 const signalObject = {connect: () => 1, disconnect: () => {}};
-const main = {layoutManager: {
-    ...signalObject,
-    primaryMonitor: {},
-    primaryIndex: 0,
-    _backgroundGroup: new Actor(),
-}};
+class Menu {
+    constructor(source, alignment, side) {
+        this.source = source;
+        this.side = side;
+        this.actor = new Actor();
+    }
+    addAction(label, callback) { this.action = {label, callback}; }
+    toggle() { this.open = !this.open; }
+    destroy() { this.destroyed = true; this.actor.destroy(); }
+}
+class MenuManager {
+    addMenu(menu) { this.menu = menu; }
+}
+const main = {
+    uiGroup: new Actor(),
+    layoutManager: {
+        ...signalObject,
+        primaryMonitor: {},
+        primaryIndex: 0,
+        monitors: [{}],
+        _backgroundGroup: new Actor(),
+    },
+};
 const shellGlobal = {
     display: signalObject,
     workspace_manager: {get_active_workspace: () => ({
-        get_work_area_for_monitor: () => ({x: 0, y: 0}),
+        get_work_area_for_monitor: index => ({x: index * 1000, y: 50}),
     })},
 };
 const timers = {
@@ -77,12 +116,24 @@ const cancellables = {
     Cancellable: class { cancel() {} },
     BytesIcon: {new: bytes => ({bytes})},
 };
-const makeExtension = leagues => new Function(
-    'Clutter', 'Gio', 'GLib', 'Soup', 'St', 'Extension', 'Main',
-    'LEAGUES', 'attachLive', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
-    {ActorAlign: {CENTER: 0}}, cancellables, timers, soup,
-    {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor, DrawingArea: Actor, Widget: Actor}, class {}, main,
-    leagues, attachLive, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, scheduleExtras, withNextGames, wrapLines, shellGlobal);
+const makeExtension = (leagues, teams) => {
+    const settings = new Settings(teams);
+    return new Function(
+        'Clutter', 'Gio', 'GLib', 'Soup', 'St', 'Extension', 'Main', 'PopupMenu',
+        'LEAGUES', 'attachLive', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
+        {ActorAlign: {CENTER: 0}, EVENT_PROPAGATE: false, EVENT_STOP: true}, cancellables, timers, soup,
+        {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor, DrawingArea: Actor, Widget: Actor,
+            Side: {LEFT: 1}},
+        class {
+            getSettings(schema) {
+                assert(schema === 'org.gnome.shell.extensions.sports-scores',
+                    'Settings must use an explicit schema when extension metadata is cached');
+                return settings;
+            }
+            openPreferences() { this.preferencesOpened = true; }
+        }, main, {PopupMenu: Menu, PopupMenuManager: MenuManager},
+        leagues, attachLive, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, scheduleExtras, withNextGames, wrapLines, shellGlobal);
+};
 
 const Extension = makeExtension({
     ...LEAGUES,
@@ -91,6 +142,31 @@ const Extension = makeExtension({
 });
 const extension = new Extension();
 extension.enable();
+assert(extension._widget.x === 24 && extension._widget.y === 74,
+    'Without a secondary monitor the ticker should use the primary monitor');
+main.layoutManager.monitors = [{}, {}, {}];
+main.layoutManager.primaryIndex = 1;
+extension._position();
+assert(extension._widget.x === 24 && extension._widget.y === 74,
+    'The ticker should use the first secondary monitor, not the primary');
+main.layoutManager.primaryIndex = 0;
+extension._position();
+assert(extension._widget.x === 1024 && extension._widget.y === 74,
+    'The ticker should reposition when the monitor configuration changes');
+main.layoutManager.monitors = [{}];
+extension._position();
+assert(extension._widget.x === 24 && extension._widget.y === 74,
+    'The ticker should return to the primary monitor when the secondary is disconnected');
+const menu = extension._menu;
+assert(extension._widget.reactive && menu.source === extension._widget &&
+    extension._menuManager.menu === menu && menu.action.label === 'Settings',
+    'The ticker should have a settings context menu');
+assert(extension._widget['button-press-event'](extension._widget, {get_button: () => 1}) === false &&
+    !menu.open, 'A left click should not open the menu');
+assert(extension._widget['button-press-event'](extension._widget, {get_button: () => 3}) === true &&
+    menu.open, 'A right click should open the menu');
+menu.action.callback();
+assert(extension.preferencesOpened, 'The settings action should open extension preferences');
 assert(extension._widget.vertical && extension._widget.children.length === 3,
     'Sports sections should be stacked vertically');
 const firstSession = extension._session;
@@ -215,6 +291,7 @@ assert(upcomingCard.children.length === 6 && upcomingCard.children[1].text === '
     upcomingCard.children[4].text === 'OTH' && upcomingCard.children[5].text === 'Dec 1, 7:00 PM',
     'Upcoming games should fit on one line without placeholder scores');
 extension.disable();
+assert(menu.destroyed && menu.actor.destroyed, 'Disabling should remove the context menu');
 extension.enable();
 firstSession.requests[1].callback(firstSession, {events: []});
 assert(extension._sections.MLB.children[1].text === 'Loading scores...',
@@ -224,6 +301,76 @@ assert(extension._sections.MLB.children.length === 2 &&
     extension._sections.MLB.children[1].text === 'Update failed',
     'A failed first update should not appear to be an empty scoreboard');
 extension.disable();
+
+const SelectionExtension = makeExtension({
+    ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},
+    PGA: {...LEAGUES.PGA, preview: null},
+}, ['Chicago Cubs']);
+const selection = new SelectionExtension();
+selection.enable();
+assert(!selection._session.requests.some(request => request.message.url === LEAGUES.NFL.url) &&
+    selection._session.requests.some(request => request.message.url === LEAGUES.MLB.url),
+    'Only selected teams should trigger their league scoreboard');
+selection._settings.set_strv('teams', ['Green Bay Packers']);
+assert(!selection._sections.MLB.visible &&
+    selection._session.requests.some(request => request.message.url === LEAGUES.NFL.url),
+    'Changing teams should hide unselected leagues and load the selected league');
+lastRequest(selection._session, LEAGUES.NFL.url).callback(selection._session, {events: []});
+assert(lastRequest(selection._session, LEAGUES.NFL.schedules['Green Bay Packers']),
+    'A newly selected team should load its schedule');
+selection.disable();
+
+const OffseasonExtension = makeExtension({
+    ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},
+    PGA: {...LEAGUES.PGA, preview: null},
+}, ['Chicago Cubs']);
+const offseason = new OffseasonExtension();
+offseason.enable();
+const offseasonSession = offseason._session;
+const distantDate = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+lastRequest(offseasonSession, LEAGUES.MLB.url).callback(offseasonSession, {events: [{
+    id: 'spring', date: distantDate, competitions: [{
+        status: {type: {state: 'pre', shortDetail: 'TBD'}},
+        competitors: [
+            {homeAway: 'away', team: {displayName: 'Chicago Cubs', abbreviation: 'CHC'}},
+            {homeAway: 'home', team: {displayName: 'Other', abbreviation: 'OTH'}},
+        ],
+    }],
+}]});
+assert(!offseason._sections.MLB.visible &&
+    lastRequest(offseasonSession, LEAGUES.MLB.schedules['Chicago Cubs']),
+    'A distant scoreboard game should be hidden while the favorite schedule is checked');
+lastRequest(offseasonSession, LEAGUES.MLB.schedules['Chicago Cubs']).callback(
+    offseasonSession, {events: []});
+assert(!offseason._sections.MLB.visible, 'MLB should remain hidden without a nearby game');
+offseason.disable();
+
+const PreferencesSource = new TextDecoder().decode(root.get_child('extension')
+    .get_child('sports-scores@local').get_child('prefs.js').load_contents(null)[1])
+    .replace(/^import .*;$/gm, '')
+    .replace('export default class', 'return class');
+const preferenceSettings = new Settings();
+class PreferencesGroup extends Actor {
+    add(child) { this.add_child(child); }
+}
+const Preferences = new Function('Adw', 'ExtensionPreferences', 'LEAGUES', PreferencesSource)(
+    {PreferencesPage: PreferencesGroup, PreferencesGroup, SwitchRow: Actor},
+    class { getSettings() { return preferenceSettings; } }, LEAGUES);
+const window = new PreferencesGroup();
+new Preferences().fillPreferencesWindow(window);
+const groups = window.children[0].children;
+assert(groups.length === 2 && groups[0].title === 'NFL' && groups[0].children.length === 32 &&
+    groups[1].title === 'MLB' && groups[1].children.length === 30,
+    'Preferences should list all teams grouped by league');
+const packersRow = groups[0].children.find(row => row.title === 'Green Bay Packers');
+const athleticsRow = groups[1].children.find(row => row.title === 'Athletics');
+packersRow.active = true;
+packersRow['notify::active']();
+athleticsRow.active = true;
+athleticsRow['notify::active']();
+assert(preferenceSettings.teams.includes('Green Bay Packers') &&
+    preferenceSettings.teams.includes('Athletics') && preferenceSettings.teams.includes('Chicago Cubs'),
+    'Selecting teams from either league should preserve existing selections');
 
 const PreviewExtension = makeExtension({
     ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: MLB_PREVIEW_DATA},
@@ -310,6 +457,34 @@ assert(nflRequests() === before, 'A scoreboard refresh must not trigger another 
 liveWidget._refreshLive(true);
 assert(nflRequests() === before + 1, 'A live football game should re-read the scoreboard from the timer');
 liveWidget.disable();
+
+const OtherLiveExtension = makeExtension({
+    ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},
+    PGA: {...LEAGUES.PGA, preview: null},
+}, ['Athletics']);
+const otherLive = new OtherLiveExtension();
+otherLive.enable();
+const otherSession = otherLive._session;
+lastRequest(otherSession, LEAGUES.MLB.url).callback(otherSession, {events: [{id: '8', competitions: [{
+    status: {type: {state: 'in', shortDetail: 'Top 2nd'}},
+    competitors: [
+        {homeAway: 'away', team: {displayName: 'Athletics', abbreviation: 'ATH'}, score: '0'},
+        {homeAway: 'home', team: {displayName: 'Other', abbreviation: 'OTH'}, score: '0'},
+    ],
+}]}]});
+const liveStatsGame = (team, gamePk) => ({
+    gamePk, status: {abstractGameState: 'Live'},
+    teams: {away: {team: {name: team}, score: 2}, home: {team: {name: 'Other'}, score: 0}},
+    linescore: {currentInningOrdinal: '2nd', inningState: 'Top'},
+});
+lastRequest(otherSession, LEAGUES.MLB.liveUrl).callback(otherSession, {dates: [{games: [
+    liveStatsGame('Athletics', 88), liveStatsGame('Chicago Cubs', 99),
+]}]});
+assert(otherLive._sections.MLB.children[1].children[0].children[3].child.text === '2' &&
+    lastRequest(otherSession, LEAGUES.MLB.playUrl(88)) &&
+    !lastRequest(otherSession, LEAGUES.MLB.playUrl(99)),
+    'Non-Chicago favorites should receive live details without fetching unrelated plays');
+otherLive.disable();
 
 const FormExtension = makeExtension({
     ...LEAGUES, NFL: {...LEAGUES.NFL, preview: null}, MLB: {...LEAGUES.MLB, preview: null},

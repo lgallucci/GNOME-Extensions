@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.sports-scores" path="/org/gnome/shell/extensions/sports-scores/">
+    <key name="teams" type="as">
+      <default>['Chicago Bears', 'Chicago Cubs', 'Chicago White Sox']</default>
+      <summary>Teams to follow</summary>
+      <description>The teams shown in the score ticker.</description>
+    </key>
+  </schema>
+</schemalist>

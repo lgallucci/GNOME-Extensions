@@ -12,7 +12,8 @@ Control stacking relies on GNOME Shell internals and Zorin desktop icons'
 private window metadata; other desktop configurations may behave differently.
 
 The extension currently targets GNOME Shell 46 (Zorin OS 18). It appears in
-the upper-right corner of the primary monitor and updates every 15 minutes.
+the upper-right corner of the first secondary monitor, or the primary monitor
+if there is no secondary monitor, and updates every 15 minutes.
 It sends a GNOME desktop notification when rain or snow is forecast to start
 within the next hour, but not for continuing precipitation. Alerts use
 Open-Meteo's 15-minute precipitation forecast and current conditions; timing

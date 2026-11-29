@@ -78,13 +78,14 @@ const windowGroup = {
         this.children.splice(this.children.indexOf(sibling) + 1, 0, child);
     },
 };
+const layoutManager = {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}, monitors: [{}]};
 const Widget = new Function('Extension', 'St', 'Clutter', 'GLib', 'Meta', 'Main', 'global', source)(
     class {}, {BoxLayout: Actor, Label: Actor, Icon: Actor, Widget: Actor}, {ActorAlign: {CENTER: 0}}, GLib,
-    {WindowType: {DESKTOP: 0}}, {layoutManager: {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}}},
+    {WindowType: {DESKTOP: 0}}, {layoutManager},
     {
         window_group: windowGroup,
         workspace_manager: {get_active_workspace: () => ({
-            get_work_area_for_monitor: () => ({x: 0, y: 0, width: 300, height: 200}),
+            get_work_area_for_monitor: index => ({x: index * 1000, y: 0, width: 300, height: 200}),
         })},
     });
 const widget = new Widget();
@@ -104,6 +105,22 @@ const assert = (condition, message) => {
     if (!condition)
         throw new Error(message);
 };
+
+widget._position();
+assert(widget._widget.x === 76, 'Weather should use the primary monitor when it is the only one');
+layoutManager.monitors = [{}, {}, {}];
+layoutManager.primaryIndex = 1;
+widget._position();
+assert(widget._widget.x === 76, 'Weather should use the first monitor that is not primary');
+layoutManager.primaryIndex = 0;
+widget._position();
+assert(widget._widget.x === 1076, 'Weather should reposition on the secondary monitor');
+const tooltipTarget = {mode: 'hourly', actor: new Actor({x: 1290, y: 40, width: 20, height: 20})};
+widget._positionTooltip(tooltipTarget);
+assert(widget._tooltip.x === 1220, 'Weather tooltips should be constrained to the selected monitor');
+layoutManager.monitors = [{}];
+widget._position();
+assert(widget._widget.x === 76, 'Weather should return to primary when the secondary is disconnected');
 
 const hiddenApp = {mapped: false, meta_window: {get_window_type: () => 1}};
 const desktop = {mapped: true, meta_window: {get_window_type: () => 1, customJS_ding: {keepAtBottom: true}}};
