@@ -8,7 +8,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {LEAGUES, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
+import {LEAGUES, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
 
 const REFRESH_SECONDS = 5 * 60;
 const LIVE_REFRESH_SECONDS = 30;
@@ -347,6 +347,8 @@ export default class SportsScoresExtension extends Extension {
     }
 
     _render(name, results, error = false) {
+        if (results !== null && name !== 'PGA' && !LEAGUES[name].preview)
+            results = recentGames(results);
         const section = this._sections[name];
         section.destroy_all_children();
         section.visible = results === null || results.length > 0 || error;
@@ -409,7 +411,7 @@ export default class SportsScoresExtension extends Extension {
         if (error)
             section.add_child(new St.Label({
                 style_class: 'sports-scores-error',
-                text: this._results[name]?.length ?
+                text: results?.length ?
                     'Update failed; showing previous scores' : 'Update failed',
             }));
     }

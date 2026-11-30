@@ -1,5 +1,5 @@
 import {
-    LEAGUES, attachLive, golfScores, lastGame, lastPlayText, mlbLive, wrapLines, nextGame, pendingTeams, scheduleExtras, teamScores, withNextGames,
+    LEAGUES, attachLive, golfScores, lastGame, lastPlayText, mlbLive, wrapLines, nextGame, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames,
 } from '../extension/sports-scores@local/scores.js';
 
 function assert(condition, message) {
@@ -35,14 +35,14 @@ const game = (away, home, state = 'post') => ({
 });
 
 assert(teamScores({events: [game('Green Bay Packers', 'Other')]},
-    ['Green Bay Packers']).length === 1,
+    ['Green Bay Packers'], Date.parse('2026-06-02T00:00:00Z')).length === 1,
 'A newly supported team should match ESPN scoreboard games');
 
 const data = {events: [
     game('Chicago Cubs', 'Chicago White Sox'),
     game('Other', 'Unrelated'),
 ]};
-const games = teamScores(data, ['Chicago Cubs', 'Chicago White Sox']);
+const games = teamScores(data, ['Chicago Cubs', 'Chicago White Sox'], Date.parse('2026-06-02T00:00:00Z'));
 assert(games.length === 1 && games[0].away.abbreviation === 'AWY' &&
     games[0].away.score === '2' && games[0].away.logo === 'https://a.espncdn.com/away.png' &&
     games[0].home.abbreviation === 'HME' && games[0].home.score === '3' &&
@@ -121,7 +121,7 @@ const final = (id, date) => {
     return event;
 };
 const season = {events: [
-    final('1', '2026-11-12T18:00:00Z'), final('2', '2026-11-26T18:00:00Z'),
+    final('1', '2026-11-12T18:00:00Z'), final('2', '2026-11-27T18:00:00Z'),
     scheduled('3', '2026-12-06T18:00:00Z', 'pre'),
 ]};
 const now = Date.parse('2026-11-28T00:00:00Z');
@@ -130,10 +130,34 @@ assert(previous.id === '2' && previous.away.score === '21' && previous.home.scor
     previous.status.startsWith('Final · ') && previous.state === 'post',
     'The latest finished game should be the previous game, with scores');
 assert(lastGame(season, Date.parse('2026-12-30T00:00:00Z')) === null,
-    'A finished game over three weeks old should not be shown');
+    'A finished game older than yesterday should not be shown');
+
+const localNow = new Date(2026, 10, 29, 12).getTime();
+const yesterdayMidnight = new Date(2026, 10, 28).getTime();
+const atBoundary = new Date(yesterdayMidnight).toISOString();
+const beforeBoundary = new Date(yesterdayMidnight - 1).toISOString();
+const tomorrow = new Date(2026, 10, 30).toISOString();
+const scoreboardFinal = date => ({...game('Chicago Bears', 'Other'), date});
+assert(teamScores({events: [scoreboardFinal(beforeBoundary), scoreboardFinal(atBoundary), scoreboardFinal(tomorrow)]},
+    ['Chicago Bears'], localNow).length === 1,
+    'Scoreboard finals should include yesterday starting at local midnight, but not other days');
+assert(lastGame({events: [final('old', beforeBoundary)]}, localNow) === null &&
+    lastGame({events: [final('recent', atBoundary), final('future', tomorrow)]}, localNow)?.id === 'recent',
+    'Schedule finals should use the same local calendar-day cutoff');
+assert(recentGames([{state: 'post', date: beforeBoundary}, {state: 'post', date: atBoundary},
+    {state: 'in', date: beforeBoundary}], localNow).length === 2,
+    'Cached finals should expire while live games remain visible');
+let badFinalDate = false;
+try {
+    teamScores({events: [scoreboardFinal('invalid')]}, ['Chicago Bears'], localNow);
+} catch (error) {
+    badFinalDate = true;
+}
+assert(badFinalDate, 'A finished game with an invalid date should fail explicitly');
 
 const asGame = (state, id) => teamScores(
-    {events: [{...game('Chicago Bears', 'Other', state), id}]}, ['Chicago Bears'])[0];
+    {events: [{...game('Chicago Bears', 'Other', state), id}]},
+    ['Chicago Bears'], Date.parse('2026-06-02T00:00:00Z'))[0];
 const bears = asGame('post', '2');
 let extras = scheduleExtras(season, 'Chicago Bears', [], now);
 assert(extras.previous.id === '2' && extras.next.id === '3',
@@ -239,7 +263,7 @@ const nflLive = teamScores({events: [{id: 'n1', competitions: [{
 assert(JSON.stringify(nflLive.situation) === JSON.stringify({
     kind: 'football', downDistance: '2nd & 7', spot: 'GB 18', possession: 'CHI', redZone: true,
 }) && nflLive.details[0] === 'Pass complete', 'A live football game should include its situation');
-assert(teamScores({events: [{id: 'n2', competitions: [{
+assert(teamScores({events: [{id: 'n2', date: new Date().toISOString(), competitions: [{
     status: {type: {state: 'post', shortDetail: 'Final'}},
     situation: {shortDownDistanceText: '1st & 10', possession: '3'},
     competitors: [

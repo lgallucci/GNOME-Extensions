@@ -140,6 +140,23 @@ function footballSituation(raw, away, home) {
 
 const GAME_WINDOW_MS = 21 * 24 * 60 * 60 * 1000;
 
+function recentFinal(date, now) {
+    const time = new Date(date).getTime();
+    if (typeof date !== 'string' || !date.trim() || !Number.isFinite(time))
+        throw new Error('Finished game has an invalid date');
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return time >= yesterday.getTime() && time < tomorrow.getTime();
+}
+
+export function recentGames(games, now = Date.now()) {
+    return games.filter(game => game.state !== 'post' || recentFinal(game.date, now));
+}
+
 export function teamScores(data, teams, now = Date.now()) {
     const games = [];
     for (const event of eventsFrom(data)) {
@@ -150,6 +167,8 @@ export function teamScores(data, teams, now = Date.now()) {
         if (!competitors.some(team => teams.includes(team.team?.displayName)))
             continue;
         const state = (competition.status?.type ?? event.status?.type)?.state;
+        if (state === 'post' && !recentFinal(event.date, now))
+            continue;
         if (state === 'pre') {
             const date = new Date(event.date).getTime();
             if (!Number.isFinite(date))
@@ -166,7 +185,7 @@ export function teamScores(data, teams, now = Date.now()) {
             logo: team.team.logo,
             score: state === 'pre' ? null : team.score ?? '-',
         });
-        const game = {id: event.id, state, teams: [away.team.displayName, home.team.displayName],
+        const game = {id: event.id, date: event.date, state, teams: [away.team.displayName, home.team.displayName],
             away: describe(away), home: describe(home), status: statusOf(event, competition)};
         if (state === 'in') {
             const situation = footballSituation(competition.situation, away, home);
@@ -198,7 +217,7 @@ function scheduledGame(event, state, scoreOf, status) {
     const describe = (team, abbreviation) => ({
         abbreviation, logo: team.team?.logos?.[0]?.href, score: scoreOf(team),
     });
-    return {id: event.id, state, teams: [], away: describe(away, awayName),
+    return {id: event.id, date: event.date, state, teams: [], away: describe(away, awayName),
         home: describe(home, homeName), status};
 }
 
@@ -220,8 +239,9 @@ export function nextGame(data, now = Date.now(), skip = new Set()) {
 }
 
 export function lastGame(data, now = Date.now(), skip = new Set()) {
-    const event = scheduleEvents(data, 'post', skip).at(-1);
-    if (!event || now - new Date(event.date) > GAME_WINDOW_MS)
+    const event = scheduleEvents(data, 'post', skip)
+        .filter(item => recentFinal(item.date, now)).at(-1);
+    if (!event)
         return null;
     const competition = event.competitions[0];
     const date = new Date(event.date).toLocaleDateString(undefined,

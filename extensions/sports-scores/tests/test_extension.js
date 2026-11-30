@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {LEAGUES, MLB_PREVIEW_DATA, NFL_PREVIEW_DATA, PGA_PREVIEW_DATA, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, scheduleExtras, teamScores, withNextGames, wrapLines} from '../extension/sports-scores@local/scores.js';
+import {LEAGUES, MLB_PREVIEW_DATA, NFL_PREVIEW_DATA, PGA_PREVIEW_DATA, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from '../extension/sports-scores@local/scores.js';
 
 const root = Gio.File.new_for_path(System.programInvocationName).get_parent().get_parent();
 const file = root.get_child('extension').get_child('sports-scores@local').get_child('widget.js');
@@ -120,7 +120,7 @@ const makeExtension = (leagues, teams) => {
     const settings = new Settings(teams);
     return new Function(
         'Clutter', 'Gio', 'GLib', 'Soup', 'St', 'Extension', 'Main', 'PopupMenu',
-        'LEAGUES', 'attachLive', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
+        'LEAGUES', 'attachLive', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'recentGames', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
         {ActorAlign: {CENTER: 0}, EVENT_PROPAGATE: false, EVENT_STOP: true}, cancellables, timers, soup,
         {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor, DrawingArea: Actor, Widget: Actor,
             Side: {LEFT: 1}},
@@ -132,7 +132,7 @@ const makeExtension = (leagues, teams) => {
             }
             openPreferences() { this.preferencesOpened = true; }
         }, main, {PopupMenu: Menu, PopupMenuManager: MenuManager},
-        leagues, attachLive, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, scheduleExtras, withNextGames, wrapLines, shellGlobal);
+        leagues, attachLive, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, recentGames, scheduleExtras, withNextGames, wrapLines, shellGlobal);
 };
 
 const Extension = makeExtension({
@@ -200,6 +200,17 @@ lastRequest(firstSession, LEAGUES.NFL.url).callback(firstSession, new Error('tes
 assert(extension._sections.NFL.children[1].children[0].text === 'Next:' &&
     extension._sections.NFL.children[2].text.includes('previous scores'),
     'A failed refresh should retain the last successful result');
+const expiredDate = new Date();
+expiredDate.setHours(0, 0, 0, 0);
+expiredDate.setDate(expiredDate.getDate() - 2);
+extension._render('NFL', [{
+    state: 'post', date: expiredDate.toISOString(),
+    away: {abbreviation: 'CHI', score: '7'}, home: {abbreviation: 'OTH', score: '3'},
+    status: 'Final',
+}], true);
+assert(extension._sections.NFL.children.length === 2 &&
+    extension._sections.NFL.children[1].text === 'Update failed',
+    'Expired cached finals must not reappear after an update failure');
 const game = {events: [{competitions: [{
     status: {type: {state: 'in', shortDetail: 'Q2'}},
     competitors: [
@@ -507,7 +518,7 @@ const sched = (id, offset, state, score) => ({
 formSession.requests.findLast(item => item.message.url === LEAGUES.NFL.url)
     .callback(formSession, {events: []});
 formSession.requests.findLast(item => item.message.url === LEAGUES.NFL.schedules['Chicago Bears'])
-    .callback(formSession, {events: [sched('1', -2, 'post', '24'), sched('2', 5, 'pre')]});
+    .callback(formSession, {events: [sched('1', -1, 'post', '24'), sched('2', 5, 'pre')]});
 const formNfl = form._sections.NFL;
 assert(formNfl.children.length === 3 && formNfl.children[1].children[0].children[3].child.text === '24' &&
     formNfl.children[1].children[2].text.startsWith('Final') && formNfl.children[2].children[0].text === 'Next:',

@@ -21,8 +21,9 @@ endpoint's default scoreboard, except NFL and MLB games over three weeks away.
 For NFL and MLB favorites without a game in
 progress, the team's schedule is fetched (cached for one hour) to show the
 previous final score and, below it, the next game with a leading "Next:" label.
-Both are only shown within three weeks, and a team's game in progress replaces
-them. Live games appear first within each sport. Sports with nothing to show are
+Finished games are shown only for today and yesterday in the local time zone;
+upcoming games are shown within three weeks. A team's game in progress replaces
+its schedule results. Live games appear first within each sport. Sports with nothing to show are
 hidden until data appears. PGA tournaments are hidden until they start and have leaderboard
 scores. Loading and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.
