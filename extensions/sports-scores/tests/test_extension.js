@@ -21,10 +21,31 @@ class Actor {
         Object.assign(this, properties);
         this.children = [];
     }
-    add_child(child) { this.children.push(child); }
+    add_child(child) {
+        child.get_parent()?.remove_child(child);
+        this.children.push(child);
+        child.parent = this;
+    }
+    remove_child(child) {
+        this.children.splice(this.children.indexOf(child), 1);
+        child.parent = null;
+    }
+    get_parent() { return this.parent ?? null; }
+    get_children() { return [...this.children]; }
+    get_preferred_height() {
+        const height = this.naturalHeight ?? (this.vertical ?
+            this.children.reduce((sum, child) => sum + child.get_preferred_height()[1], 0) :
+            Math.max(0, ...this.children.map(child => child.get_preferred_height()[1])));
+        return [height, height];
+    }
     hide() { this.visible = false; }
-    destroy_all_children() { this.children.forEach(child => child.destroy()); this.children = []; }
-    destroy() { this.destroyed = true; this.destroy_all_children(); this.onDestroy?.(); }
+    destroy_all_children() { [...this.children].forEach(child => child.destroy()); }
+    destroy() {
+        this.parent?.remove_child(this);
+        this.destroyed = true;
+        this.destroy_all_children();
+        this.onDestroy?.();
+    }
     connect(signal, callback) {
         if (signal === 'destroy')
             this.onDestroy = callback;
@@ -103,7 +124,7 @@ const main = {
 const shellGlobal = {
     display: signalObject,
     workspace_manager: {get_active_workspace: () => ({
-        get_work_area_for_monitor: index => ({x: index * 1000, y: 50}),
+        get_work_area_for_monitor: index => ({x: index * 1000, y: 50, height: 900}),
     })},
 };
 const timers = {
@@ -169,6 +190,18 @@ menu.action.callback();
 assert(extension.preferencesOpened, 'The settings action should open extension preferences');
 assert(extension._widget.vertical && extension._widget.children.length === 3,
     'Sports sections should be stacked vertically');
+extension._availableHeight = 180;
+extension._sectionItems.NFL[1].naturalHeight = 90;
+extension._sectionItems.NFL.push(new Actor({naturalHeight: 90}));
+extension._layout();
+assert(!extension._widget.vertical && extension._widget.children.length === 4 &&
+    extension._sections.NFL.children.length === 2,
+    'Content exceeding the screen height should flow into columns to the right');
+extension._availableHeight = 900;
+extension._layout();
+assert(extension._widget.vertical && extension._widget.children.length === 3 &&
+    extension._sections.NFL.children.length === 3,
+    'Content should return to a single column when it fits the screen');
 const firstSession = extension._session;
 assert(firstSession.requests.length === 3, 'Each league should start one request');
 extension._refresh();
@@ -244,8 +277,9 @@ assert(firstSession.requests.length === requestCount &&
     extension._sections.NFL.children[1].children[0].children[0].gicon !== undefined,
     'A cached logo should be reused when results are rendered again');
 extension._render('NFL', extension._results.NFL, true);
-assert(section.visible && section.children[1].children[0].children[3].child.text === '7' &&
-    section.children[2].text.includes('previous scores'),
+const updatedSection = extension._sections.NFL;
+assert(updatedSection.visible && updatedSection.children[1].children[0].children[3].child.text === '7' &&
+    updatedSection.children[2].text.includes('previous scores'),
     'A failed refresh should retain the last nonempty result and show an error');
 const waitingIcon = new Actor();
 const anotherIcon = new Actor();

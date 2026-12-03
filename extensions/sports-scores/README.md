@@ -3,7 +3,8 @@
 A stationary score ticker for GNOME Shell 46. It appears in the upper-left
 corner of the first secondary monitor, or the primary monitor if there is no
 secondary monitor, behind application windows, with each sport stacked
-vertically. Desktop icons may overlap it. Its scorebug-style
+vertically until it would exceed the available screen height, then flowing into
+columns to the right. Desktop icons may overlap it. Its scorebug-style
 cards show team logos and scores for selected NFL and MLB teams, plus up to
 five PGA Tour leaderboard entries per tournament. By default, the Chicago
 Bears, Chicago Cubs, and Chicago White Sox are selected.

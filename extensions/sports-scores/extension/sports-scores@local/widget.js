@@ -47,6 +47,10 @@ export default class SportsScoresExtension extends Extension {
             vertical: true,
             reactive: true,
         });
+        this._availableHeight = Infinity;
+        this._sectionItems = {};
+        this._sectionVisible = {};
+        this._layoutSections = [];
         this._menu = new PopupMenu.PopupMenu(this._widget, 0, St.Side.LEFT);
         this._menu.addAction('Settings', () => this.openPreferences());
         Main.uiGroup.add_child(this._menu.actor);
@@ -61,12 +65,8 @@ export default class SportsScoresExtension extends Extension {
         });
         this._sections = {};
         for (const name of Object.keys(LEAGUES)) {
-            const section = new St.BoxLayout({
-                style_class: 'sports-scores-section',
-                vertical: true,
-            });
-            this._widget.add_child(section);
-            this._sections[name] = section;
+            this._sectionItems[name] = [];
+            this._sectionVisible[name] = false;
             this._render(name, null);
         }
         Main.layoutManager._backgroundGroup.add_child(this._widget);
@@ -96,7 +96,9 @@ export default class SportsScoresExtension extends Extension {
         const index = secondaryIndex >= 0 ? secondaryIndex : Main.layoutManager.primaryIndex;
         const area = global.workspace_manager.get_active_workspace()
             .get_work_area_for_monitor(index);
+        this._availableHeight = Math.max(1, area.height - 48);
         this._widget.set_position(area.x + 24, area.y + 24);
+        this._layout();
     }
 
     _updateTeams() {
@@ -349,12 +351,22 @@ export default class SportsScoresExtension extends Extension {
     _render(name, results, error = false) {
         if (results !== null && name !== 'PGA' && !LEAGUES[name].preview)
             results = recentGames(results);
-        const section = this._sections[name];
-        section.destroy_all_children();
+        this._clearLayout();
+        for (const child of this._sectionItems[name])
+            child.destroy();
+        const section = new St.BoxLayout({
+            style_class: 'sports-scores-section',
+            vertical: true,
+            visible: true,
+        });
         section.visible = results === null || results.length > 0 || error;
-        this._widget.visible = Object.values(this._sections).some(item => item.visible);
-        if (!section.visible)
+        this._sectionVisible[name] = section.visible;
+        if (!section.visible) {
+            this._sectionItems[name] = [];
+            section.destroy();
+            this._layout();
             return;
+        }
         this._label(section, LEAGUES[name].preview ? `${name} - PREVIEW` : name,
             'sports-scores-league');
         if (results === null) {
@@ -414,6 +426,94 @@ export default class SportsScoresExtension extends Extension {
                 text: results?.length ?
                     'Update failed; showing previous scores' : 'Update failed',
             }));
+        this._sectionItems[name] = section.get_children();
+        for (const child of this._sectionItems[name])
+            section.remove_child(child);
+        section.destroy();
+        this._layout();
+    }
+
+    _clearLayout() {
+        for (const items of Object.values(this._sectionItems)) {
+            for (const item of items) {
+                const parent = item.get_parent();
+                if (parent)
+                    parent.remove_child(item);
+            }
+        }
+        for (const section of this._layoutSections) {
+            const parent = section.get_parent();
+            if (parent)
+                parent.remove_child(section);
+            section.destroy();
+        }
+        this._layoutSections = [];
+    }
+
+    _layout() {
+        this._clearLayout();
+        this._sections = {};
+        const visibleNames = Object.keys(this._sectionVisible)
+            .filter(name => this._sectionVisible[name]);
+        const sectionHeight = items => 16 + items.reduce((height, item, index) =>
+            height + item.get_preferred_height(224)[1] + (index > 0 ? 4 : 0), 0);
+        const stackedHeight = visibleNames.reduce((height, name, index) =>
+            height + sectionHeight(this._sectionItems[name]) + (index > 0 ? 12 : 0), 10);
+        const expandRight = stackedHeight > this._availableHeight;
+        this._widget.vertical = !expandRight;
+        this._widget.visible = visibleNames.length > 0;
+        const maxSectionHeight = this._availableHeight - 10;
+
+        for (const name of visibleNames) {
+            const items = this._sectionItems[name];
+            const groups = [];
+            if (!expandRight || sectionHeight(items) <= maxSectionHeight) {
+                groups.push(items);
+            } else {
+                const [header, ...content] = items;
+                let group = [header];
+                let height = 16 + header.get_preferred_height(224)[1];
+                for (const item of content) {
+                    const itemHeight = item.get_preferred_height(224)[1] + 4;
+                    if (group.length > 1 && height + itemHeight > maxSectionHeight) {
+                        groups.push(group);
+                        group = [new St.Label({
+                            style_class: 'sports-scores-league',
+                            text: header.text,
+                        })];
+                        height = 16 + group[0].get_preferred_height(224)[1];
+                    }
+                    group.push(item);
+                    height += itemHeight;
+                }
+                groups.push(group);
+            }
+
+            for (const group of groups) {
+                const section = new St.BoxLayout({
+                    style_class: 'sports-scores-section',
+                    vertical: true,
+                    visible: true,
+                });
+                for (const item of group)
+                    section.add_child(item);
+                this._widget.add_child(section);
+                this._layoutSections.push(section);
+                if (!this._sections[name])
+                    this._sections[name] = section;
+            }
+        }
+        for (const name of Object.keys(this._sectionVisible)) {
+            if (!this._sectionVisible[name]) {
+                const section = new St.BoxLayout({
+                    style_class: 'sports-scores-section',
+                    vertical: true,
+                    visible: false,
+                });
+                this._sections[name] = section;
+                this._layoutSections.push(section);
+            }
+        }
     }
 
     _showGames(name) {
