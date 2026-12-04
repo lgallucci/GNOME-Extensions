@@ -368,6 +368,17 @@ export function attachLive(games, live, lastPlays = {}) {
     });
 }
 
+// Holes completed in the player's latest started round: "F" when finished, "" if unknown.
+function golfThru(player) {
+    const rounds = Array.isArray(player.linescores) ? player.linescores : [];
+    for (let i = rounds.length - 1; i >= 0; i--) {
+        const holes = Array.isArray(rounds[i]?.linescores) ? rounds[i].linescores.length : 0;
+        if (holes > 0)
+            return holes >= 18 ? 'F' : String(holes);
+    }
+    return '';
+}
+
 export function golfScores(data) {
     const events = eventsFrom(data);
     const tournaments = [];
@@ -389,7 +400,7 @@ export function golfScores(data) {
             const name = player.athlete?.displayName;
             if (!name)
                 throw new Error('Leaderboard has an invalid player');
-            tournament.leaders.push({name, score: player.score ?? '-'});
+            tournament.leaders.push({name, score: player.score ?? '-', thru: golfThru(player)});
         }
         if (leaders.some(player => player.score != null &&
             player.score !== '' && player.score !== '-' && player.score !== '--'))

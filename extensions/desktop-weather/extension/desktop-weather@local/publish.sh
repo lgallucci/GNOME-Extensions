@@ -32,12 +32,24 @@ if gnome-extensions info "$uuid" >/dev/null 2>&1; then
     done
 fi
 
-module_hash=$(sha256sum "$source_dir/widget.js")
+if ! grep -Fq "from './settings.js';" "$source_dir/widget.js"; then
+    echo "Could not find the settings module import in widget.js." >&2
+    exit 1
+fi
+
+settings_hash=$(sha256sum "$source_dir/settings.js")
+settings_hash=${settings_hash%% *}
+widget_hash=$(sha256sum "$source_dir/widget.js")
+widget_hash=${widget_hash%% *}
+module_hash=$(printf '%s %s' "$widget_hash" "$settings_hash" | sha256sum)
 module_hash=${module_hash%% *}
+settings_name="settings-$settings_hash.js"
 module_name="widget-$module_hash.js"
 mkdir -p "$extension_dir/backend"
-cp "$source_dir/metadata.json" "$source_dir/extension.js" "$source_dir/stylesheet.css" "$extension_dir/"
-cp "$source_dir/widget.js" "$extension_dir/$module_name"
+cp "$source_dir/metadata.json" "$source_dir/extension.js" "$source_dir/prefs.js" \
+    "$source_dir/settings.js" "$source_dir/stylesheet.css" "$extension_dir/"
+cp "$source_dir/settings.js" "$extension_dir/$settings_name"
+sed "s|from './settings.js'|from './$settings_name'|" "$source_dir/widget.js" > "$extension_dir/$module_name"
 cp -a --remove-destination "$publish_dir/." "$extension_dir/backend/"
 printf '%s\n' "$module_name" > "$extension_dir/widget-module"
 rm -f -- "$extension_dir/active-widget"

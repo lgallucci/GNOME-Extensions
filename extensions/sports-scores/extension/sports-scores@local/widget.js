@@ -389,6 +389,8 @@ export default class SportsScoresExtension extends Extension {
                         y_align: Clutter.ActorAlign.CENTER,
                     });
                     row.add_child(player);
+                    if (leader.thru)
+                        this._label(row, `Thru ${leader.thru}`, 'sports-scores-status');
                     this._score(row, leader.score);
                     card.add_child(row);
                 }

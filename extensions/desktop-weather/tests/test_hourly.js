@@ -55,6 +55,10 @@ class Actor {
         return [this.x ?? 0, this.y ?? 0];
     }
 
+    get_transformed_size() {
+        return [this.width ?? 0, this.height ?? 0];
+    }
+
     get_preferred_width() {
         return [80, 80];
     }
@@ -79,9 +83,10 @@ const windowGroup = {
     },
 };
 const layoutManager = {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}, monitors: [{}]};
+let wayland = true;
 const Widget = new Function('Extension', 'St', 'Clutter', 'GLib', 'Meta', 'Main', 'global', source)(
     class {}, {BoxLayout: Actor, Label: Actor, Icon: Actor, Widget: Actor}, {ActorAlign: {CENTER: 0}}, GLib,
-    {WindowType: {DESKTOP: 0}}, {layoutManager},
+    {WindowType: {DESKTOP: 0}, is_wayland_compositor: () => wayland}, {layoutManager},
     {
         window_group: windowGroup,
         workspace_manager: {get_active_workspace: () => ({
@@ -89,6 +94,8 @@ const Widget = new Function('Extension', 'St', 'Clutter', 'GLib', 'Meta', 'Main'
         })},
     });
 const widget = new Widget();
+widget._inputRegions = new Set();
+widget._windowSignals = new Map();
 widget._hourly = new Actor();
 widget._daily = new Actor();
 widget._hourlyTab = new Actor();
@@ -143,6 +150,40 @@ widget._restackControls();
 assert(windowGroup.children.indexOf(background) < windowGroup.children.indexOf(widget._settingsButton) &&
     windowGroup.children.indexOf(widget._dailyTab) < windowGroup.children.indexOf(application),
     'Controls must stay below applications when there is no desktop window');
+
+wayland = false;
+widget._controlsReady = true;
+const tracked = new Set();
+layoutManager.trackChrome = actor => tracked.add(actor);
+layoutManager.untrackChrome = actor => tracked.delete(actor);
+for (const [index, actor] of [widget._settingsButton, widget._hourlyTab, widget._dailyTab].entries())
+    Object.assign(actor, {x: index * 30, y: 0, width: 20, height: 20, visible: true});
+const frame = {x: 30, y: 0, width: 20, height: 20};
+const coveringWindow = new Actor({mapped: true, meta_window: {
+    get_window_type: () => 1,
+    get_frame_rect: () => frame,
+}});
+windowGroup.children = [background, coveringWindow, ...controls];
+widget._restackControls();
+assert(tracked.has(widget._settingsButton) && !tracked.has(widget._hourlyTab) &&
+    tracked.has(widget._dailyTab), 'X11 input must exclude controls covered by an application');
+frame.x = 60;
+coveringWindow.emit('notify::allocation');
+assert(tracked.has(widget._hourlyTab) && !tracked.has(widget._dailyTab),
+    'Moving a window must update the X11 input regions');
+coveringWindow.mapped = false;
+coveringWindow.emit('notify::mapped');
+assert(tracked.size === 3, 'Unmapping a window must restore input for uncovered controls');
+widget._hourlyTab.visible = false;
+widget._syncInputRegions();
+assert(!tracked.has(widget._hourlyTab), 'Hidden controls must not reserve an input region');
+for (const actor of tracked)
+    layoutManager.untrackChrome(actor);
+widget._inputRegions.clear();
+widget._controlsReady = false;
+widget._hourlyTab.visible = true;
+windowGroup.children = [background, application, ...controls];
+wayland = true;
 
 const hours = Array.from({length: 6}, (_, i) => ({
     time: `${String(i).padStart(2, '0')}:00`,
