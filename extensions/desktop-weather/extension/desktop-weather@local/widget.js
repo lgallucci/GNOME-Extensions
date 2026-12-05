@@ -397,6 +397,10 @@ export default class DesktopWeatherExtension extends Extension {
                 }
             });
         } catch (error) {
+            if (this._process) {
+                this._process.force_exit();
+                this._process = null;
+            }
             this._showError(error);
         }
     }
@@ -528,5 +532,11 @@ export default class DesktopWeatherExtension extends Extension {
             actor.destroy();
         this._widget.destroy();
         this._widget = null;
+        this._location = this._temperature = this._conditions = this._details = null;
+        this._weatherIcon = this._currentText = this._currentWeather = null;
+        this._hourly = this._daily = this._hourlyTab = this._dailyTab = null;
+        this._hourlyTabSlot = this._dailyTabSlot = this._tooltip = null;
+        this._status = this._statusRow = this._stats = this._settings = null;
+        this._currentIcon = null;
     }
 }

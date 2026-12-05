@@ -83,8 +83,14 @@ const windowGroup = {
 const layoutManager = {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}, monitors: [{}],
     disconnect: () => {}};
 const processes = [];
+let failCommunication = false;
 class Process {
-    communicate_utf8_async(input, cancellable, callback) { this.input = input; this.callback = callback; }
+    communicate_utf8_async(input, cancellable, callback) {
+        if (failCommunication)
+            throw new Error('Communication failed');
+        this.input = input;
+        this.callback = callback;
+    }
     communicate_utf8_finish(result) { return [true, JSON.stringify(result), '']; }
     get_successful() { return true; }
     force_exit() { this.killed = true; }
@@ -293,14 +299,23 @@ assert(JSON.parse(processes[1].input).sawDry, 'The next refresh must send the pr
 widget._process = null;
 processes[1].complete({...weatherView, temperature: 'outdated'});
 assert(widget._temperature.text === '10°F', 'A stale backend response must not update the widget');
+failCommunication = true;
+let refreshError = null;
+widget._showError = error => { refreshError = error; };
+widget._refresh();
+assert(refreshError?.message === 'Communication failed' && processes[2].killed && widget._process === null,
+    'A communication setup failure must stop the process and allow another refresh');
+failCommunication = false;
 widget._refresh();
 let monitorCancelled = false;
 widget._settingsMonitor = {cancel: () => { monitorCancelled = true; }};
+const temperature = widget._temperature;
 widget.disable();
-assert(monitorCancelled && processes[2].killed && widget._forecastTargets.length === 0 &&
-    widget._widget === null && widget._precipitationAlert === null,
+assert(monitorCancelled && processes[3].killed && widget._forecastTargets.length === 0 &&
+    widget._widget === null && widget._temperature === null && widget._hourly === null &&
+    widget._stats === null && widget._precipitationAlert === null,
     'Disabling must stop the backend and release forecast actors and state');
-processes[2].complete({...weatherView, temperature: 'after disable'});
-assert(widget._temperature.text === '10°F', 'A response after disable must not update the widget');
+processes[3].complete({...weatherView, temperature: 'after disable'});
+assert(temperature.text === '10°F', 'A response after disable must not update the widget');
 
 print('Forecast widget checks passed');

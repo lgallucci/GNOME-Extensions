@@ -7,16 +7,12 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {LEAGUES, attachLive, compactSchedule, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
+import {LEAGUES} from './scores.js';
 
-const REFRESH_SECONDS = 5 * 60;
-const LIVE_REFRESH_SECONDS = 30;
-const WRAP_CHARACTERS = 38;
 const DOT_SPACING = 14;
 const DOT_COLORS = {
     B: [0.3, 0.8, 0.4, 1], S: [1, 0.8, 0.2, 1], O: [1, 0.35, 0.3, 1], base: [1, 0.8, 0.2, 1],
 };
-const SCHEDULE_CACHE_MS = 60 * 60 * 1000;
 const MAX_CACHED_LOGOS = 128;
 const MAX_BACKEND_PROCESSES = 4;
 
@@ -24,24 +20,10 @@ export default class SportsScoresExtension extends Extension {
     enable() {
         this._enabled = true;
         this._settings = this.getSettings('org.gnome.shell.extensions.sports-scores');
-        this._leagues = Object.fromEntries(Object.entries(LEAGUES).map(([name, league]) => [
-            name, {
-                ...league,
-                ...(league.teams ? {
-                    teams: league.teams.filter(team => this._settings.get_strv('teams').includes(team)),
-                } : {}),
-            },
-        ]));
         this._processes = new Set();
         this._requestQueue = [];
-        this._pending = new Set();
-        this._results = {};
-        this._games = {};
-        this._extras = {};
-        this._live = {};
-        this._lastPlays = {};
-        this._generations = {};
-        this._schedules = new Map();
+        this._views = {};
+        this._previews = {};
         this._logos = new Map();
         this._widget = new St.BoxLayout({
             style_class: 'sports-scores',
@@ -77,16 +59,7 @@ export default class SportsScoresExtension extends Extension {
             () => this._position());
         this._position();
         this._settingsChangedId = this._settings.connect('changed::teams', () => this._updateTeams());
-        this._refresh();
-        this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_SECONDS, () => {
-            this._refresh();
-            return GLib.SOURCE_CONTINUE;
-        });
-        this._liveTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
-            LIVE_REFRESH_SECONDS, () => {
-                this._refreshLive(true);
-                return GLib.SOURCE_CONTINUE;
-            });
+        this._startBackend();
     }
 
     _position() {
@@ -103,32 +76,116 @@ export default class SportsScoresExtension extends Extension {
     }
 
     _updateTeams() {
-        const selected = this._settings.get_strv('teams');
-        const selectedSchedules = new Set();
+        this._stopBackend();
+        delete this._views.NFL;
+        delete this._views.MLB;
         for (const name of ['NFL', 'MLB']) {
-            const league = this._leagues[name];
-            const teams = LEAGUES[name].teams.filter(team => selected.includes(team));
-            for (const team of teams)
-                selectedSchedules.add(league.schedules[team]);
-            if (teams.length === league.teams.length &&
-                teams.every((team, index) => team === league.teams[index]))
-                continue;
-            league.teams = teams;
-            this._games[name] = [];
-            this._extras[name] = {};
-            this._live[name] = {};
-            this._results[name] = [];
-            if (name === 'MLB')
-                this._lastPlays = {};
-            this._generations[name] = (this._generations[name] ?? 0) + 1;
-            if (teams.length)
-                this._refreshLeague(name, league);
-            else
-                this._render(name, []);
+            const selected = LEAGUES[name].teams.some(team => this._settings.get_strv('teams').includes(team));
+            this._render(name, selected || LEAGUES[name].preview ? null : []);
         }
-        for (const url of this._schedules.keys()) {
-            if (!selectedSchedules.has(url))
-                this._schedules.delete(url);
+        this._startBackend();
+    }
+
+    _startBackend() {
+        let process;
+        try {
+            const executable = GLib.build_filenamev([this.path, 'backend', 'SportsScores.Backend']);
+            const settings = {
+                teams: this._settings.get_strv('teams'),
+                preview: Object.keys(LEAGUES).filter(name => LEAGUES[name].preview),
+            };
+            process = Gio.Subprocess.new([executable, 'serve', JSON.stringify(settings)],
+                Gio.SubprocessFlags.STDOUT_PIPE);
+            const stream = new Gio.DataInputStream({base_stream: process.get_stdout_pipe()});
+            this._backend = {process, stream, cancellable: new Gio.Cancellable(), reading: false};
+            this._readBackend(this._backend);
+        } catch (error) {
+            if (process && !this._backend)
+                process.force_exit();
+            this._backendFailed(error);
+        }
+    }
+
+    _readBackend(backend) {
+        backend.reading = true;
+        try {
+            backend.stream.read_line_async(GLib.PRIORITY_DEFAULT, backend.cancellable, (stream, result) => {
+            backend.reading = false;
+            try {
+                const [line] = stream.read_line_finish_utf8(result);
+                if (!this._enabled || this._backend !== backend)
+                    return;
+                if (line === null)
+                    throw new Error('Backend stopped unexpectedly');
+                const view = JSON.parse(line);
+                this._showBackendView(view);
+                this._readBackend(backend);
+            } catch (error) {
+                if (this._enabled && this._backend === backend)
+                    this._backendFailed(error);
+            } finally {
+                if (this._backend !== backend)
+                    stream.close(null);
+            }
+            });
+        } catch (error) {
+            backend.reading = false;
+            throw error;
+        }
+    }
+
+    _showBackendView(view) {
+        const strings = values => Array.isArray(values) && values.every(value => typeof value === 'string');
+        const team = value => value && typeof value.abbreviation === 'string' &&
+            (value.logo == null || typeof value.logo === 'string') &&
+            (value.score === null || typeof value.score === 'string');
+        const game = value => value && team(value.away) && team(value.home) &&
+            typeof value.status === 'string' &&
+            (value.atBat == null || strings(value.atBat)) &&
+            (value.details == null || strings(value.details)) &&
+            (value.situation == null || (value.situation.kind === 'football' &&
+                typeof value.situation.downDistance === 'string' && typeof value.situation.spot === 'string') ||
+                (value.situation.kind === 'baseball' && Array.isArray(value.situation.bases) &&
+                    value.situation.bases.length === 3 && value.situation.bases.every(base => typeof base === 'boolean') &&
+                    ['balls', 'strikes', 'outs'].every(key => Number.isInteger(value.situation[key]))));
+        const tournament = value => value && typeof value.name === 'string' && typeof value.status === 'string' &&
+            Array.isArray(value.leaders) && value.leaders.every(leader => leader &&
+                typeof leader.name === 'string' && typeof leader.score === 'string' && typeof leader.thru === 'string');
+        if (!view || !Object.hasOwn(LEAGUES, view.league) ||
+            typeof view.error !== 'boolean' || typeof view.preview !== 'boolean' ||
+            (view.results !== null && (!Array.isArray(view.results) ||
+                !view.results.every(view.league === 'PGA' ? tournament : game))))
+            throw new Error('Backend returned an invalid sports view');
+        this._previews[view.league] = view.preview;
+        const results = view.error && view.results === null ?
+            this._views[view.league] ?? null : view.results;
+        this._views[view.league] = results;
+        this._render(view.league, results, view.error);
+    }
+
+    _backendFailed(error) {
+        console.error(`Sports Scores: backend failed: ${error.message}`);
+        this._stopBackend();
+        for (const name of Object.keys(LEAGUES))
+            this._render(name, this._views[name] ?? null, true);
+        this._retryId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
+            this._retryId = 0;
+            this._startBackend();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _stopBackend() {
+        if (this._retryId)
+            GLib.source_remove(this._retryId);
+        this._retryId = 0;
+        const backend = this._backend;
+        this._backend = null;
+        if (backend) {
+            backend.cancellable.cancel();
+            backend.process.force_exit();
+            if (!backend.reading)
+                backend.stream.close(null);
         }
     }
 
@@ -193,8 +250,8 @@ export default class SportsScoresExtension extends Extension {
         return label;
     }
 
-    _wrapped(parent, text, style) {
-        for (const line of wrapLines(text, WRAP_CHARACTERS))
+    _wrapped(parent, lines, style) {
+        for (const line of lines)
             this._label(parent, line, `${style} sports-scores-wrapped`, Clutter.ActorAlign.CENTER);
     }
 
@@ -413,8 +470,6 @@ export default class SportsScoresExtension extends Extension {
     }
 
     _render(name, results, error = false) {
-        if (results !== null && name !== 'PGA' && !LEAGUES[name].preview)
-            results = recentGames(results);
         this._clearLayout();
         for (const child of this._sectionItems[name])
             child.destroy();
@@ -431,7 +486,7 @@ export default class SportsScoresExtension extends Extension {
             this._layout();
             return;
         }
-        this._label(section, LEAGUES[name].preview ? `${name} - PREVIEW` : name,
+        this._label(section, this._previews[name] ? `${name} - PREVIEW` : name,
             'sports-scores-league');
         if (results === null) {
             if (!error)
@@ -454,7 +509,7 @@ export default class SportsScoresExtension extends Extension {
                     });
                     row.add_child(player);
                     if (leader.thru)
-                        this._label(row, `Thru ${leader.thru}`, 'sports-scores-status');
+                        this._label(row, leader.thru, 'sports-scores-status');
                     this._score(row, leader.score);
                     card.add_child(row);
                 }
@@ -473,7 +528,7 @@ export default class SportsScoresExtension extends Extension {
                 const ball = game.situation?.possession;
                 this._team(matchup, game.away, 'AWAY', ball === game.away.abbreviation);
                 this._team(matchup, game.home, 'HOME', ball === game.home.abbreviation);
-                if (game.atBat) {
+                if (game.atBat?.length) {
                     this._wrapped(matchup, game.atBat, 'sports-scores-status');
                     this._divider(matchup);
                 }
@@ -481,8 +536,7 @@ export default class SportsScoresExtension extends Extension {
                     this._situation(matchup, game.situation, game.status);
                 else
                     this._label(matchup, game.status, 'sports-scores-status');
-                for (const line of game.details ?? [])
-                    this._wrapped(matchup, line, 'sports-scores-status');
+                this._wrapped(matchup, game.details ?? [], 'sports-scores-status');
                 section.add_child(matchup);
             }
         }
@@ -582,193 +636,20 @@ export default class SportsScoresExtension extends Extension {
         }
     }
 
-    _showGames(name) {
-        const games = attachLive(this._games[name], this._live[name], this._lastPlays);
-        this._results[name] = withNextGames(games, this._extras[name]);
-        this._render(name, this._results[name]);
-    }
-
-    // Leagues without a dedicated live endpoint (NFL) re-read their scoreboard, which
-    // carries the game situation; that only happens from the timer to avoid a refresh loop.
-    _refreshLive(fromTimer = false) {
-        for (const [name, league] of Object.entries(this._leagues)) {
-            const key = `${name}:live`;
-            if (league.preview || name === 'PGA' ||
-                !this._games[name]?.some(game => game.state === 'in'))
-                continue;
-            if (!league.liveUrl) {
-                if (fromTimer)
-                    this._refreshLeague(name, league);
-                continue;
-            }
-            if (this._pending.has(key))
-                continue;
-            this._pending.add(key);
-            this._request(league.liveUrl, (error, bytes) => {
-                this._pending.delete(key);
-                try {
-                    if (error)
-                        throw error;
-                    const live = mlbLive(JSON.parse(new TextDecoder().decode(bytes.get_data())));
-                    const awayTeams = new Set((this._games[name] ?? [])
-                        .filter(game => game.state === 'in').map(game => game.teams[0]));
-                    this._live[name] = Object.fromEntries(
-                        Object.entries(live).filter(([team]) => awayTeams.has(team)));
-                    const activeGames = new Set(Object.values(this._live[name]).map(info => String(info.gamePk)));
-                    for (const gamePk of Object.keys(this._lastPlays)) {
-                        if (!activeGames.has(gamePk))
-                            delete this._lastPlays[gamePk];
-                    }
-                    this._showGames(name);
-                    for (const game of this._games[name]) {
-                        const info = game.state === 'in' && this._live[name][game.teams[0]];
-                        if (info)
-                            this._refreshLastPlay(name, league, info.gamePk);
-                    }
-                } catch (error) {
-                    console.error(`Sports Scores: ${name} live update failed: ${error.message}`);
-                }
-            });
-        }
-    }
-
-    _refreshLastPlay(name, league, gamePk) {
-        const key = `${name}:play:${gamePk}`;
-        if (!gamePk || !league.playUrl || this._pending.has(key))
-            return;
-        this._pending.add(key);
-        this._request(league.playUrl(gamePk), (error, bytes) => {
-            this._pending.delete(key);
-            try {
-                if (error)
-                    throw error;
-                const text = lastPlayText(JSON.parse(new TextDecoder().decode(bytes.get_data())));
-                if (!Object.values(this._live[name] ?? {}).some(info => info.gamePk === gamePk))
-                    return;
-                if (text)
-                    this._lastPlays[gamePk] = text;
-                else
-                    delete this._lastPlays[gamePk];
-                this._showGames(name);
-            } catch (error) {
-                console.error(`Sports Scores: ${name} last play update failed: ${error.message}`);
-            }
-        });
-    }
-
-    _loadSchedule(url, callback) {
-        const cached = this._schedules.get(url);
-        if (cached && Date.now() - cached.time < SCHEDULE_CACHE_MS) {
-            callback(cached.data);
-            return;
-        }
-        this._request(url, (error, bytes) => {
-            try {
-                if (error)
-                    throw error;
-                const data = compactSchedule(JSON.parse(new TextDecoder().decode(bytes.get_data())));
-                if (Object.values(this._leagues).some(league =>
-                    league.teams?.some(team => league.schedules[team] === url)))
-                    this._schedules.set(url, {time: Date.now(), data});
-                callback(data);
-            } catch (error) {
-                console.error(`Sports Scores: schedule update failed: ${error.message}`);
-            }
-        });
-    }
-
-    _loadNextGames(name, league, teams) {
-        const generation = this._generations[name];
-        for (const team of teams) {
-            this._loadSchedule(league.schedules[team], data => {
-                if (generation !== this._generations[name])
-                    return;
-                try {
-                    this._extras[name][team] = scheduleExtras(data, team, this._games[name]);
-                    this._showGames(name);
-                } catch (error) {
-                    console.error(`Sports Scores: ${name} schedule is invalid: ${error.message}`);
-                }
-            });
-        }
-    }
-
-    _refresh() {
-        for (const [url, cached] of this._schedules) {
-            if (Date.now() - cached.time >= SCHEDULE_CACHE_MS)
-                this._schedules.delete(url);
-        }
-        for (const [name, league] of Object.entries(this._leagues)) {
-            if (league.preview) {
-                this._results[name] = league.preview;
-                this._render(name, league.preview);
-            } else if (league.teams && league.teams.length === 0) {
-                this._results[name] = [];
-                this._render(name, []);
-            } else {
-                this._refreshLeague(name, league);
-            }
-        }
-    }
-
-    _refreshLeague(name, league) {
-        if (this._pending.has(name))
-            return;
-        this._pending.add(name);
-        this._request(league.url, (error, bytes) => {
-            this._pending.delete(name);
-            try {
-                if (error)
-                    throw error;
-                const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-                if (name === 'PGA') {
-                    this._results[name] = golfScores(data);
-                    this._render(name, this._results[name]);
-                } else {
-                    const games = teamScores(data, league.teams);
-                    const teams = pendingTeams(games, league.teams);
-                    // Keep earlier next games while their schedules reload.
-                    this._extras[name] = Object.fromEntries(
-                        Object.entries(this._extras[name] ?? {})
-                            .filter(([team]) => teams.includes(team)));
-                    this._games[name] = games;
-                    if (name === 'MLB' && !games.some(game => game.state === 'in')) {
-                        this._live[name] = {};
-                        this._lastPlays = {};
-                    }
-                    this._generations[name] = (this._generations[name] ?? 0) + 1;
-                    this._showGames(name);
-                    this._loadNextGames(name, league, teams);
-                    this._refreshLive();
-                }
-            } catch (error) {
-                console.error(`Sports Scores: ${name} update failed: ${error.message}`);
-                this._render(name, this._results[name] ?? null, true);
-            }
-        });
-    }
-
     disable() {
         this._enabled = false;
         this._settings.disconnect(this._settingsChangedId);
+        this._stopBackend();
         this._requestQueue = [];
         for (const process of this._processes)
             process.force_exit();
         this._processes.clear();
-        GLib.source_remove(this._timerId);
-        GLib.source_remove(this._liveTimerId);
         Main.layoutManager.disconnect(this._monitorsChangedId);
         global.display.disconnect(this._workareasChangedId);
         this._menu.destroy();
         this._widget.destroy();
-        this._schedules.clear();
         this._logos.clear();
-        this._pending.clear();
-        this._results = {};
-        this._games = {};
-        this._extras = {};
-        this._live = {};
-        this._lastPlays = {};
+        this._views = {};
         this._sectionItems = {};
         this._layoutSections = [];
         this._sections = {};

@@ -51,6 +51,7 @@ try
 }
 catch (HttpRequestException) { }
 
+await new ScoreChecks().RunAsync();
 Console.WriteLine("Sports backend checks passed");
 
 sealed class FakeHandler : HttpMessageHandler

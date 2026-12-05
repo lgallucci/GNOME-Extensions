@@ -30,12 +30,13 @@ scores. Loading and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.
 Details are logged to `journalctl --user -b /usr/bin/gnome-shell`.
 Team logos are loaded from ESPN when available; a placeholder is shown if a
-logo is unavailable. Internet access is required. All network requests run in
-short-lived .NET backend processes (up to four at once). Responses are still
-parsed and displayed by GNOME Shell. The extension releases replaced data,
-expires compact schedule cache entries after one hour, bounds the logo cache,
-and stops outstanding processes when disabled. GNOME Shell controls garbage
-collection, so its reported memory may not immediately decrease.
+logo is unavailable. Internet access is required. A long-lived .NET backend
+fetches and formats scores, manages refreshes, and keeps schedules in a
+one-hour in-memory cache. GNOME Shell receives only display-ready views; logo
+downloads use short-lived backend processes. The extension destroys replaced
+actors, bounds its logo cache, and stops its backend processes when disabled.
+GNOME Shell controls garbage collection, so its reported memory may not
+immediately decrease.
 
 ## Install
 
@@ -68,7 +69,7 @@ Extensions app.
 ## Checks
 
 ```sh
-gjs -m tests/test_scores.js
+dotnet build src/SportsScores.Backend -c Release
 gjs -m tests/test_extension.js
 gjs -m tests/test_reload.js
 gjs -m tests/test_transport.js
