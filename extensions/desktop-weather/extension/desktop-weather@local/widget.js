@@ -4,10 +4,10 @@ import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
-import {CheckBox} from 'resource:///org/gnome/shell/ui/checkBox.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+
+import {configPath, ensureConfigDirectory, loadSettings} from './settings.js';
 
 const REFRESH_SECONDS = 15 * 60;
 
@@ -18,9 +18,12 @@ export default class DesktopWeatherExtension extends Extension {
         this._precipitationAlert = null;
         this._precipitationLocation = null;
         this._colorIcons = false;
+        this._settingsInvalid = false;
         try {
-            this._colorIcons = this._loadSettings().colorIcons;
+            this._settings = loadSettings();
+            this._colorIcons = this._settings.colorIcons;
         } catch (error) {
+            this._settingsInvalid = true;
             console.error(`Desktop Weather: Could not load settings: ${error.message}`);
         }
         this._widget = new St.BoxLayout({
@@ -123,28 +126,8 @@ export default class DesktopWeatherExtension extends Extension {
             x_expand: true,
         });
         this._statusRow.add_child(this._status);
-        this._settingsButtonSlot = new St.Widget({
-            style_class: 'desktop-weather-settings-slot',
-            width: 20,
-            height: 18,
-        });
-        this._statusRow.add_child(this._settingsButtonSlot);
         this._widget.add_child(this._statusRow);
 
-        this._settingsButton = new St.Button({
-            style_class: 'desktop-weather-settings-button',
-            width: 18,
-            height: 18,
-            can_focus: true,
-            reactive: true,
-            track_hover: true,
-            accessible_name: 'Weather settings',
-            child: new St.Icon({
-                icon_name: 'preferences-system-symbolic',
-                style_class: 'desktop-weather-settings-icon',
-            }),
-        });
-        this._settingsButton.connect('clicked', () => this._openSettings());
         this._hourlyTab = new St.Button({
             label: 'Hourly',
             width: 72,
@@ -167,7 +150,7 @@ export default class DesktopWeatherExtension extends Extension {
 
         // Keep the non-interactive widget with the wallpaper.
         Main.layoutManager._backgroundGroup.add_child(this._widget);
-        for (const actor of [this._settingsButton, this._hourlyTab, this._dailyTab, this._tooltip])
+        for (const actor of [this._hourlyTab, this._dailyTab, this._tooltip])
             global.window_group.add_child(actor);
         this._restackedId = global.display.connect('restacked', () => this._restackControls());
         this._windowMappedId = global.window_manager.connect_after('map', () => this._restackControls());
@@ -175,9 +158,10 @@ export default class DesktopWeatherExtension extends Extension {
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => this._position());
         this._workareasChangedId = global.display.connect('workareas-changed', () => this._position());
         this._allocationChangedId = this._widget.connect('notify::allocation', () => this._position());
-        for (const slot of [this._settingsButtonSlot, this._hourlyTabSlot, this._dailyTabSlot])
+        for (const slot of [this._hourlyTabSlot, this._dailyTabSlot])
             slot.connect('notify::allocation', () => this._position());
         this._position();
+        this._watchSettings();
         this._refresh();
         this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_SECONDS, () => {
             this._refresh();
@@ -199,7 +183,7 @@ export default class DesktopWeatherExtension extends Extension {
         }
 
         const actors = [
-            this._settingsButton, this._hourlyTab, this._dailyTab,
+            this._hourlyTab, this._dailyTab,
             ...this._forecastTargets.map(target => target.actor), this._tooltip,
         ];
         for (const actor of actors) {
@@ -223,7 +207,6 @@ export default class DesktopWeatherExtension extends Extension {
         const x = Math.max(area.x, area.x + area.width - this._widget.width - 24);
         this._widget.set_position(x, area.y + 24);
         for (const [slot, button] of [
-            [this._settingsButtonSlot, this._settingsButton],
             [this._hourlyTabSlot, this._hourlyTab],
             [this._dailyTabSlot, this._dailyTab],
         ]) {
@@ -319,151 +302,43 @@ export default class DesktopWeatherExtension extends Extension {
             target.actor.destroy();
     }
 
-    _configPath() {
-        let configRoot = GLib.getenv('XDG_CONFIG_HOME');
-        if (!configRoot || !GLib.path_is_absolute(configRoot))
-            configRoot = GLib.build_filenamev([GLib.get_home_dir(), '.config']);
-        return GLib.build_filenamev([configRoot, 'desktop-weather', 'config.json']);
-    }
-
-    _loadSettings() {
-        const path = this._configPath();
-        if (!GLib.file_test(path, GLib.FileTest.EXISTS))
-            return {city: 'London, United Kingdom', unit: 'celsius', colorIcons: false};
-
-        const [, contents] = GLib.file_get_contents(path);
-        const settings = JSON.parse(new TextDecoder().decode(contents));
-        if (typeof settings.city !== 'string' || settings.city.trim().length < 2)
-            throw new Error('City must contain at least two characters.');
-        if (settings.unit !== 'celsius' && settings.unit !== 'fahrenheit')
-            throw new Error("Unit must be 'celsius' or 'fahrenheit'.");
-        if (settings.colorIcons !== undefined && typeof settings.colorIcons !== 'boolean')
-            throw new Error('Color weather icons must be true or false.');
-        return {city: settings.city, unit: settings.unit, colorIcons: settings.colorIcons ?? false};
-    }
-
-    _openSettings() {
-        if (!this._settingsDialog) {
-            this._settingsDialog = this._createSettingsDialog();
-        }
-        if (this._settingsOpen)
-            return;
-
-        let settings = {city: 'London, United Kingdom', unit: 'celsius', colorIcons: false};
-        this._settingsError.text = '';
+    _watchSettings() {
         try {
-            settings = this._loadSettings();
+            const directory = Gio.File.new_for_path(ensureConfigDirectory());
+            this._settingsMonitor = directory.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
+            this._settingsMonitor.connect('changed', (_monitor, file, otherFile) => {
+                if (file.get_path() !== configPath() && otherFile?.get_path() !== configPath())
+                    return;
+                if (this._settingsChangeId)
+                    GLib.source_remove(this._settingsChangeId);
+                this._settingsChangeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+                    this._settingsChangeId = 0;
+                    this._reloadSettings();
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
         } catch (error) {
-            console.error(`Desktop Weather: Could not load settings: ${error.message}`);
-            this._settingsError.text = `Could not load saved settings: ${error.message}`;
+            console.error(`Desktop Weather: Could not watch settings: ${error.message}`);
         }
-
-        this._cityEntry.set_text(settings.city);
-        this._unit = settings.unit;
-        this._colorIconsCheck.checked = settings.colorIcons;
-        this._updateUnitButtons();
-        this._settingsOpen = this._settingsDialog.open();
-        if (!this._settingsOpen)
-            console.error('Desktop Weather: Could not open settings dialog.');
     }
 
-    _createSettingsDialog() {
-        const dialog = new ModalDialog.ModalDialog({
-            styleClass: 'desktop-weather-settings-dialog',
-            destroyOnClose: false,
-        });
-        dialog.contentLayout.add_style_class_name('desktop-weather-settings-content');
-        dialog.contentLayout.add_child(new St.Label({
-            style_class: 'desktop-weather-settings-title',
-            text: 'Weather settings',
-        }));
-        dialog.contentLayout.add_child(new St.Label({
-            style_class: 'desktop-weather-settings-label',
-            text: 'City or location',
-        }));
-        this._cityEntry = new St.Entry({
-            style_class: 'desktop-weather-settings-entry',
-            hint_text: 'e.g. Chicago, Illinois',
-            can_focus: true,
-        });
-        dialog.contentLayout.add_child(this._cityEntry);
-
-        dialog.contentLayout.add_child(new St.Label({
-            style_class: 'desktop-weather-settings-label',
-            text: 'Temperature units',
-        }));
-        const unitRow = new St.BoxLayout({style_class: 'desktop-weather-unit-row'});
-        this._celsiusButton = new St.Button({
-            label: 'Celsius',
-            style_class: 'desktop-weather-unit-button',
-            can_focus: true,
-            reactive: true,
-        });
-        this._fahrenheitButton = new St.Button({
-            label: 'Fahrenheit',
-            style_class: 'desktop-weather-unit-button',
-            can_focus: true,
-            reactive: true,
-        });
-        this._celsiusButton.connect('clicked', () => {
-            this._unit = 'celsius';
-            this._updateUnitButtons();
-        });
-        this._fahrenheitButton.connect('clicked', () => {
-            this._unit = 'fahrenheit';
-            this._updateUnitButtons();
-        });
-        unitRow.add_child(this._celsiusButton);
-        unitRow.add_child(this._fahrenheitButton);
-        dialog.contentLayout.add_child(unitRow);
-        this._colorIconsCheck = new CheckBox('Use color weather icons');
-        dialog.contentLayout.add_child(this._colorIconsCheck);
-        this._settingsError = new St.Label({style_class: 'desktop-weather-settings-error', text: ''});
-        dialog.contentLayout.add_child(this._settingsError);
-
-        dialog.setButtons([
-            {label: 'Cancel', action: () => this._closeSettings(), key: Clutter.KEY_Escape},
-            {label: 'Save', action: () => this._saveSettings(), default: true},
-        ]);
-        return dialog;
-    }
-
-    _updateUnitButtons() {
-        this._celsiusButton.set_style_class_name(
-            `desktop-weather-unit-button${this._unit === 'celsius' ? ' selected' : ''}`);
-        this._fahrenheitButton.set_style_class_name(
-            `desktop-weather-unit-button${this._unit === 'fahrenheit' ? ' selected' : ''}`);
-    }
-
-    _saveSettings() {
-        const city = this._cityEntry.get_text().trim();
-        const colorIcons = this._colorIconsCheck.checked;
-        if (city.length < 2) {
-            this._settingsError.text = 'City must contain at least two characters.';
-            return;
-        }
-
+    _reloadSettings() {
         try {
-            const path = this._configPath();
-            const directory = GLib.path_get_dirname(path);
-            GLib.mkdir_with_parents(directory, 0o700);
-            GLib.file_set_contents(path, JSON.stringify({city, unit: this._unit, colorIcons}, null, 2));
-            this._setColorIcons(colorIcons);
-            this._closeSettings();
+            const settings = loadSettings();
+            if (!this._settingsInvalid && JSON.stringify(settings) === JSON.stringify(this._settings))
+                return;
+            this._settings = settings;
+            this._settingsInvalid = false;
+            this._setColorIcons(settings.colorIcons);
             if (this._process) {
                 this._process.force_exit();
                 this._process = null;
             }
             this._refresh();
         } catch (error) {
-            console.error(`Desktop Weather: Could not save settings: ${error.message}`);
-            this._settingsError.text = `Could not save settings: ${error.message}`;
+            this._settingsInvalid = true;
+            this._showError(error);
         }
-    }
-
-    _closeSettings() {
-        this._settingsDialog.close();
-        this._settingsOpen = false;
     }
 
     _refresh() {
@@ -747,12 +622,12 @@ export default class DesktopWeatherExtension extends Extension {
 
     disable() {
         this._enabled = false;
-        if (this._settingsDialog) {
-            if (this._settingsOpen)
-                this._settingsDialog.close();
-            this._settingsDialog.destroy();
-            this._settingsDialog = null;
-        }
+        if (this._settingsMonitor)
+            this._settingsMonitor.cancel();
+        this._settingsMonitor = null;
+        if (this._settingsChangeId)
+            GLib.source_remove(this._settingsChangeId);
+        this._settingsChangeId = 0;
         if (this._timerId)
             GLib.source_remove(this._timerId);
         this._timerId = 0;
@@ -767,7 +642,7 @@ export default class DesktopWeatherExtension extends Extension {
         this._widget.disconnect(this._allocationChangedId);
         for (const target of this._forecastTargets)
             target.actor.destroy();
-        for (const actor of [this._settingsButton, this._hourlyTab, this._dailyTab, this._tooltip])
+        for (const actor of [this._hourlyTab, this._dailyTab, this._tooltip])
             actor.destroy();
         this._widget.destroy();
         this._widget = null;

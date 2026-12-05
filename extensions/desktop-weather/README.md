@@ -2,10 +2,10 @@
 
 A weather widget for the GNOME desktop on Zorin OS. A small GNOME Shell
 extension displays the widget above the wallpaper and behind application
-windows; a C#/.NET process retrieves current weather from Open-Meteo. A gear
-button in the widget opens settings for the city, temperature units, and
-weather icon style, and tabs switch between hourly and daily forecasts. Hover
-over a forecast icon to see its weather description. Clicks outside the
+windows; a C#/.NET process retrieves current weather from Open-Meteo. Configure
+the city, temperature units, and weather icon style in the GNOME Extensions
+app's Desktop Weather preferences. Tabs switch between hourly and daily
+forecasts. Hover over a forecast icon to see its weather description. Clicks outside the
 controls and forecast icons pass through to the desktop.
 Application windows cover the widget and its controls.
 Control stacking relies on GNOME Shell internals and Zorin desktop icons'
@@ -57,6 +57,8 @@ log out and back in; rerun the script afterward. If upgrading an older version
 or changing the stable `extension.js` loader, log out and back in once before
 rerunning the script: GNOME Shell caches that loader. The script reports when
 it cannot confirm that the new widget module was activated.
+When upgrading from a version without extension preferences, log out and back
+in before opening them: GNOME Shell caches whether the preferences file exists.
 
 ## Location and units
 
@@ -72,15 +74,13 @@ in Celsius. To change it, create `~/.config/desktop-weather/config.json`:
 ```
 
 `unit` must be `celsius` or `fahrenheit`. `colorIcons` is optional and defaults
-to `false`; enable it in the widget's settings to use GNOME Weather's colored
+to `false`; enable it in extension preferences to use GNOME Weather's colored
 icons instead of symbolic icons. The city is searched using
 [Open-Meteo geocoding](https://open-meteo.com/en/docs/geocoding-api);
 the first match is used, so include a state or country to disambiguate.
 Wind is shown in km/h for Celsius and mph for Fahrenheit. Changes take effect
-when saved in the gear-button settings window. The settings window is part of
-the GNOME Shell extension and is implemented in GJS; it saves the same
-configuration file read by the .NET weather backend. A separate .NET settings
-application is possible, but is not needed for this integrated UI. If
+when saved in the extension preferences window, which writes the same
+configuration file read by the .NET weather backend. If
 `XDG_CONFIG_HOME` is set to an absolute path, the configuration lives at
 `$XDG_CONFIG_HOME/desktop-weather/config.json` instead.
 
@@ -105,4 +105,6 @@ python3 tests/test_backend.py
 dotnet run --project tests/BackendForecastChecks
 gjs -m tests/test_reload.js
 gjs -m tests/test_hourly.js
+gjs -m tests/test_settings.js
+sh tests/test_publish.sh
 ```

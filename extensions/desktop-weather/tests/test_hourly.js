@@ -93,12 +93,10 @@ widget._hourly = new Actor();
 widget._daily = new Actor();
 widget._hourlyTab = new Actor();
 widget._dailyTab = new Actor();
-widget._settingsButton = new Actor();
 widget._forecastTargets = [];
 widget._tooltip = new Actor({visible: false});
 widget._forecastMode = 'hourly';
 widget._widget = new Actor({width: 200});
-widget._settingsButtonSlot = new Actor({width: 20, height: 18});
 widget._hourlyTabSlot = new Actor({width: 72, height: 24});
 widget._dailyTabSlot = new Actor({width: 72, height: 24});
 const assert = (condition, message) => {
@@ -127,20 +125,20 @@ const desktop = {mapped: true, meta_window: {get_window_type: () => 1, customJS_
 const secondDesktop = {mapped: true, meta_window: {get_window_type: () => 1, customJS_ding: {keepAtBottom: true}}};
 const desktopWindow = {mapped: true, meta_window: {get_window_type: () => 0}};
 const application = {mapped: true, meta_window: {get_window_type: () => 1}};
-const controls = [widget._settingsButton, widget._hourlyTab, widget._dailyTab, widget._tooltip];
+const controls = [widget._hourlyTab, widget._dailyTab, widget._tooltip];
 windowGroup.children = [background, hiddenApp, desktop, secondDesktop, desktopWindow, application, ...controls];
 widget._restackControls();
-assert(windowGroup.children.indexOf(desktopWindow) < windowGroup.children.indexOf(widget._settingsButton) &&
+assert(windowGroup.children.indexOf(desktopWindow) < windowGroup.children.indexOf(widget._hourlyTab) &&
     windowGroup.children.indexOf(widget._dailyTab) < windowGroup.children.indexOf(application),
     'Controls must be above all desktop windows and below applications, even with hidden windows');
 windowGroup.children = [background, desktop, application, ...controls];
 widget._restackControls();
-assert(windowGroup.children.indexOf(desktop) < windowGroup.children.indexOf(widget._settingsButton) &&
+assert(windowGroup.children.indexOf(desktop) < windowGroup.children.indexOf(widget._hourlyTab) &&
     windowGroup.children.indexOf(widget._dailyTab) < windowGroup.children.indexOf(application),
     'Controls must be restacked after desktop windows change');
 windowGroup.children = [background, application, ...controls];
 widget._restackControls();
-assert(windowGroup.children.indexOf(background) < windowGroup.children.indexOf(widget._settingsButton) &&
+assert(windowGroup.children.indexOf(background) < windowGroup.children.indexOf(widget._hourlyTab) &&
     windowGroup.children.indexOf(widget._dailyTab) < windowGroup.children.indexOf(application),
     'Controls must stay below applications when there is no desktop window');
 
