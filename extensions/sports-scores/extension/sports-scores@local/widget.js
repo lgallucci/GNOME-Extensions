@@ -1,14 +1,13 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import Soup from 'gi://Soup?version=3.0';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {LEAGUES, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
+import {LEAGUES, attachLive, compactSchedule, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from './scores.js';
 
 const REFRESH_SECONDS = 5 * 60;
 const LIVE_REFRESH_SECONDS = 30;
@@ -18,6 +17,8 @@ const DOT_COLORS = {
     B: [0.3, 0.8, 0.4, 1], S: [1, 0.8, 0.2, 1], O: [1, 0.35, 0.3, 1], base: [1, 0.8, 0.2, 1],
 };
 const SCHEDULE_CACHE_MS = 60 * 60 * 1000;
+const MAX_CACHED_LOGOS = 128;
+const MAX_BACKEND_PROCESSES = 4;
 
 export default class SportsScoresExtension extends Extension {
     enable() {
@@ -31,8 +32,8 @@ export default class SportsScoresExtension extends Extension {
                 } : {}),
             },
         ]));
-        this._cancellable = new Gio.Cancellable();
-        this._session = new Soup.Session({timeout: 20});
+        this._processes = new Set();
+        this._requestQueue = [];
         this._pending = new Set();
         this._results = {};
         this._games = {};
@@ -103,9 +104,12 @@ export default class SportsScoresExtension extends Extension {
 
     _updateTeams() {
         const selected = this._settings.get_strv('teams');
+        const selectedSchedules = new Set();
         for (const name of ['NFL', 'MLB']) {
             const league = this._leagues[name];
             const teams = LEAGUES[name].teams.filter(team => selected.includes(team));
+            for (const team of teams)
+                selectedSchedules.add(league.schedules[team]);
             if (teams.length === league.teams.length &&
                 teams.every((team, index) => team === league.teams[index]))
                 continue;
@@ -114,11 +118,67 @@ export default class SportsScoresExtension extends Extension {
             this._extras[name] = {};
             this._live[name] = {};
             this._results[name] = [];
+            if (name === 'MLB')
+                this._lastPlays = {};
             this._generations[name] = (this._generations[name] ?? 0) + 1;
             if (teams.length)
                 this._refreshLeague(name, league);
             else
                 this._render(name, []);
+        }
+        for (const url of this._schedules.keys()) {
+            if (!selectedSchedules.has(url))
+                this._schedules.delete(url);
+        }
+    }
+
+    _request(url, callback) {
+        this._requestQueue.push({url, callback});
+        this._startRequests();
+    }
+
+    _startRequests() {
+        const processes = this._processes;
+        while (this._enabled && processes.size < MAX_BACKEND_PROCESSES && this._requestQueue.length) {
+            const {url, callback} = this._requestQueue.shift();
+            let process;
+            try {
+                const executable = GLib.build_filenamev([this.path, 'backend', 'SportsScores.Backend']);
+                process = Gio.Subprocess.new([executable, url],
+                    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+                processes.add(process);
+                process.communicate_async(null, null, (source, result) => {
+                    let bytes;
+                    let error;
+                    try {
+                        const [, stdout, stderr] = source.communicate_finish(result);
+                        if (!this._enabled || this._processes !== processes)
+                            return;
+                        if (!source.get_successful()) {
+                            const status = source.get_if_exited() ?
+                                `status ${source.get_exit_status()}` : `signal ${source.get_term_sig()}`;
+                            throw new Error(new TextDecoder().decode(stderr.get_data()).trim() ||
+                                `Backend terminated with ${status}`);
+                        }
+                        bytes = stdout;
+                    } catch (caught) {
+                        error = caught;
+                    } finally {
+                        processes.delete(process);
+                    }
+                    if (this._enabled && this._processes === processes) {
+                        try {
+                            callback(error, bytes);
+                        } finally {
+                            this._startRequests();
+                        }
+                    }
+                });
+            } catch (error) {
+                if (processes.delete(process))
+                    process.force_exit();
+                callback(error, null);
+            }
         }
     }
 
@@ -321,31 +381,35 @@ export default class SportsScoresExtension extends Extension {
             icon.gicon = Gio.BytesIcon.new(entry.bytes);
             return;
         }
+        const needsRequest = !entry;
         if (!entry) {
             entry = {icons: new Set()};
             this._logos.set(url, entry);
-            const message = Soup.Message.new('GET', url);
-            const cancellable = this._cancellable;
-            this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
-                cancellable, (session, result) => {
-                    if (!this._enabled || cancellable !== this._cancellable)
-                        return;
-                    try {
-                        const bytes = session.send_and_read_finish(result);
-                        if (message.get_status() !== Soup.Status.OK)
-                            throw new Error(`HTTP ${message.get_status()}`);
-                        entry.bytes = bytes;
-                        for (const waiting of entry.icons)
-                            waiting.gicon = Gio.BytesIcon.new(bytes);
-                        entry.icons.clear();
-                    } catch (error) {
-                        this._logos.delete(url);
-                        console.error(`Sports Scores: team logo update failed: ${error.message}`);
-                    }
-                });
         }
         entry.icons.add(icon);
         icon.connect('destroy', () => entry.icons.delete(icon));
+        if (needsRequest) {
+            this._request(url, (error, bytes) => {
+                try {
+                    if (error)
+                        throw error;
+                    entry.bytes = bytes;
+                    for (const waiting of entry.icons)
+                        waiting.gicon = Gio.BytesIcon.new(bytes);
+                    entry.icons.clear();
+                    while (this._logos.size > MAX_CACHED_LOGOS) {
+                        const oldest = [...this._logos].find(([, value]) => value.bytes);
+                        if (!oldest)
+                            break;
+                        this._logos.delete(oldest[0]);
+                    }
+                } catch (error) {
+                    this._logos.delete(url);
+                    entry.icons.clear();
+                    console.error(`Sports Scores: team logo update failed: ${error.message}`);
+                }
+            });
+        }
     }
 
     _render(name, results, error = false) {
@@ -540,29 +604,31 @@ export default class SportsScoresExtension extends Extension {
             if (this._pending.has(key))
                 continue;
             this._pending.add(key);
-            const message = Soup.Message.new('GET', league.liveUrl);
-            const cancellable = this._cancellable;
-            this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
-                cancellable, (session, result) => {
-                    if (!this._enabled || cancellable !== this._cancellable)
-                        return;
-                    this._pending.delete(key);
-                    try {
-                        const bytes = session.send_and_read_finish(result);
-                        if (message.get_status() !== Soup.Status.OK)
-                            throw new Error(`HTTP ${message.get_status()}`);
-                        this._live[name] = mlbLive(
-                            JSON.parse(new TextDecoder().decode(bytes.get_data())));
-                        this._showGames(name);
-                        for (const game of this._games[name]) {
-                            const info = game.state === 'in' && this._live[name][game.teams[0]];
-                            if (info)
-                                this._refreshLastPlay(name, league, info.gamePk);
-                        }
-                    } catch (error) {
-                        console.error(`Sports Scores: ${name} live update failed: ${error.message}`);
+            this._request(league.liveUrl, (error, bytes) => {
+                this._pending.delete(key);
+                try {
+                    if (error)
+                        throw error;
+                    const live = mlbLive(JSON.parse(new TextDecoder().decode(bytes.get_data())));
+                    const awayTeams = new Set((this._games[name] ?? [])
+                        .filter(game => game.state === 'in').map(game => game.teams[0]));
+                    this._live[name] = Object.fromEntries(
+                        Object.entries(live).filter(([team]) => awayTeams.has(team)));
+                    const activeGames = new Set(Object.values(this._live[name]).map(info => String(info.gamePk)));
+                    for (const gamePk of Object.keys(this._lastPlays)) {
+                        if (!activeGames.has(gamePk))
+                            delete this._lastPlays[gamePk];
                     }
-                });
+                    this._showGames(name);
+                    for (const game of this._games[name]) {
+                        const info = game.state === 'in' && this._live[name][game.teams[0]];
+                        if (info)
+                            this._refreshLastPlay(name, league, info.gamePk);
+                    }
+                } catch (error) {
+                    console.error(`Sports Scores: ${name} live update failed: ${error.message}`);
+                }
+            });
         }
     }
 
@@ -571,25 +637,23 @@ export default class SportsScoresExtension extends Extension {
         if (!gamePk || !league.playUrl || this._pending.has(key))
             return;
         this._pending.add(key);
-        const message = Soup.Message.new('GET', league.playUrl(gamePk));
-        const cancellable = this._cancellable;
-        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
-            cancellable, (session, result) => {
-                if (!this._enabled || cancellable !== this._cancellable)
+        this._request(league.playUrl(gamePk), (error, bytes) => {
+            this._pending.delete(key);
+            try {
+                if (error)
+                    throw error;
+                const text = lastPlayText(JSON.parse(new TextDecoder().decode(bytes.get_data())));
+                if (!Object.values(this._live[name] ?? {}).some(info => info.gamePk === gamePk))
                     return;
-                this._pending.delete(key);
-                try {
-                    const bytes = session.send_and_read_finish(result);
-                    if (message.get_status() !== Soup.Status.OK)
-                        throw new Error(`HTTP ${message.get_status()}`);
-                    const text = lastPlayText(JSON.parse(new TextDecoder().decode(bytes.get_data())));
-                    if (text)
-                        this._lastPlays[gamePk] = text;
-                    this._showGames(name);
-                } catch (error) {
-                    console.error(`Sports Scores: ${name} last play update failed: ${error.message}`);
-                }
-            });
+                if (text)
+                    this._lastPlays[gamePk] = text;
+                else
+                    delete this._lastPlays[gamePk];
+                this._showGames(name);
+            } catch (error) {
+                console.error(`Sports Scores: ${name} last play update failed: ${error.message}`);
+            }
+        });
     }
 
     _loadSchedule(url, callback) {
@@ -598,23 +662,19 @@ export default class SportsScoresExtension extends Extension {
             callback(cached.data);
             return;
         }
-        const message = Soup.Message.new('GET', url);
-        const cancellable = this._cancellable;
-        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
-            cancellable, (session, result) => {
-                if (!this._enabled || cancellable !== this._cancellable)
-                    return;
-                try {
-                    const bytes = session.send_and_read_finish(result);
-                    if (message.get_status() !== Soup.Status.OK)
-                        throw new Error(`HTTP ${message.get_status()}`);
-                    const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
+        this._request(url, (error, bytes) => {
+            try {
+                if (error)
+                    throw error;
+                const data = compactSchedule(JSON.parse(new TextDecoder().decode(bytes.get_data())));
+                if (Object.values(this._leagues).some(league =>
+                    league.teams?.some(team => league.schedules[team] === url)))
                     this._schedules.set(url, {time: Date.now(), data});
-                    callback(data);
-                } catch (error) {
-                    console.error(`Sports Scores: schedule update failed: ${error.message}`);
-                }
-            });
+                callback(data);
+            } catch (error) {
+                console.error(`Sports Scores: schedule update failed: ${error.message}`);
+            }
+        });
     }
 
     _loadNextGames(name, league, teams) {
@@ -634,6 +694,10 @@ export default class SportsScoresExtension extends Extension {
     }
 
     _refresh() {
+        for (const [url, cached] of this._schedules) {
+            if (Date.now() - cached.time >= SCHEDULE_CACHE_MS)
+                this._schedules.delete(url);
+        }
         for (const [name, league] of Object.entries(this._leagues)) {
             if (league.preview) {
                 this._results[name] = league.preview;
@@ -651,51 +715,66 @@ export default class SportsScoresExtension extends Extension {
         if (this._pending.has(name))
             return;
         this._pending.add(name);
-        const message = Soup.Message.new('GET', league.url);
-        const cancellable = this._cancellable;
-        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT,
-            cancellable, (session, result) => {
-                if (!this._enabled || cancellable !== this._cancellable)
-                    return;
-                this._pending.delete(name);
-                try {
-                    const bytes = session.send_and_read_finish(result);
-                    if (message.get_status() !== Soup.Status.OK)
-                        throw new Error(`HTTP ${message.get_status()}`);
-                    const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-                    if (name === 'PGA') {
-                        this._results[name] = golfScores(data);
-                        this._render(name, this._results[name]);
-                    } else {
-                        const games = teamScores(data, league.teams);
-                        const teams = pendingTeams(games, league.teams);
-                        // Keep earlier next games while their schedules reload.
-                        this._extras[name] = Object.fromEntries(
-                            Object.entries(this._extras[name] ?? {})
-                                .filter(([team]) => teams.includes(team)));
-                        this._games[name] = games;
-                        this._generations[name] = (this._generations[name] ?? 0) + 1;
-                        this._showGames(name);
-                        this._loadNextGames(name, league, teams);
-                        this._refreshLive();
+        this._request(league.url, (error, bytes) => {
+            this._pending.delete(name);
+            try {
+                if (error)
+                    throw error;
+                const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
+                if (name === 'PGA') {
+                    this._results[name] = golfScores(data);
+                    this._render(name, this._results[name]);
+                } else {
+                    const games = teamScores(data, league.teams);
+                    const teams = pendingTeams(games, league.teams);
+                    // Keep earlier next games while their schedules reload.
+                    this._extras[name] = Object.fromEntries(
+                        Object.entries(this._extras[name] ?? {})
+                            .filter(([team]) => teams.includes(team)));
+                    this._games[name] = games;
+                    if (name === 'MLB' && !games.some(game => game.state === 'in')) {
+                        this._live[name] = {};
+                        this._lastPlays = {};
                     }
-                } catch (error) {
-                    console.error(`Sports Scores: ${name} update failed: ${error.message}`);
-                    this._render(name, this._results[name] ?? null, true);
+                    this._generations[name] = (this._generations[name] ?? 0) + 1;
+                    this._showGames(name);
+                    this._loadNextGames(name, league, teams);
+                    this._refreshLive();
                 }
-            });
+            } catch (error) {
+                console.error(`Sports Scores: ${name} update failed: ${error.message}`);
+                this._render(name, this._results[name] ?? null, true);
+            }
+        });
     }
 
     disable() {
         this._enabled = false;
         this._settings.disconnect(this._settingsChangedId);
-        this._cancellable.cancel();
-        this._session.abort();
+        this._requestQueue = [];
+        for (const process of this._processes)
+            process.force_exit();
+        this._processes.clear();
         GLib.source_remove(this._timerId);
         GLib.source_remove(this._liveTimerId);
         Main.layoutManager.disconnect(this._monitorsChangedId);
         global.display.disconnect(this._workareasChangedId);
         this._menu.destroy();
         this._widget.destroy();
+        this._schedules.clear();
+        this._logos.clear();
+        this._pending.clear();
+        this._results = {};
+        this._games = {};
+        this._extras = {};
+        this._live = {};
+        this._lastPlays = {};
+        this._sectionItems = {};
+        this._layoutSections = [];
+        this._sections = {};
+        this._sectionVisible = {};
+        this._widget = null;
+        this._menu = null;
+        this._menuManager = null;
     }
 }

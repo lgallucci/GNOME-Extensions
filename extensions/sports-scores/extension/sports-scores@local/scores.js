@@ -230,6 +230,27 @@ function scheduleEvents(data, state, skip) {
         .sort((a, b) => new Date(a.date) - new Date(b.date));
 }
 
+export function compactSchedule(data) {
+    if (!data || !Array.isArray(data.events))
+        throw new Error('Schedule response has no events list');
+    return {
+        events: data.events.map(event => ({
+            id: event.id,
+            date: event.date,
+            shortName: event.shortName,
+            status: event.status,
+            competitions: event.competitions?.map(competition => ({
+                status: competition.status,
+                competitors: competition.competitors?.map(competitor => ({
+                    homeAway: competitor.homeAway,
+                    team: {logos: competitor.team?.logos?.slice(0, 1)},
+                    score: competitor.score,
+                })),
+            })),
+        })),
+    };
+}
+
 export function nextGame(data, now = Date.now(), skip = new Set()) {
     const event = scheduleEvents(data, 'pre', skip)[0];
     if (!event || new Date(event.date) - now > GAME_WINDOW_MS)

@@ -2,17 +2,22 @@
 set -eu
 
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH= cd -- "$source_dir/../.." && pwd)
 uuid=sports-scores@local
 case "${XDG_DATA_HOME:-}" in
     /*) data_dir=$XDG_DATA_HOME ;;
     *) data_dir="$HOME/.local/share" ;;
 esac
 extension_dir="$data_dir/gnome-shell/extensions/$uuid"
+project="$root/src/SportsScores.Backend/SportsScores.Backend.csproj"
+publish_dir="$root/src/SportsScores.Backend/bin/Release/net10.0/publish"
 
 if ! grep -Fq "from './scores.js';" "$source_dir/widget.js"; then
     echo "Could not find the scores module import in widget.js." >&2
     exit 1
 fi
+
+dotnet publish "$project" -c Release
 
 mkdir -p "$extension_dir"
 restart_required=no
@@ -52,6 +57,8 @@ mkdir -p "$extension_dir/schemas"
 glib-compile-schemas --strict --targetdir="$extension_dir/schemas" "$source_dir/schemas"
 cp "$source_dir/scores.js" "$extension_dir/$scores_name"
 sed "s|from './scores.js'|from './$scores_name'|" "$source_dir/widget.js" > "$extension_dir/$module_name"
+mkdir -p "$extension_dir/backend"
+cp -a --remove-destination "$publish_dir/." "$extension_dir/backend/"
 printf '%s\n' "$module_name" > "$extension_dir/widget-module"
 rm -f -- "$extension_dir/active-widget"
 

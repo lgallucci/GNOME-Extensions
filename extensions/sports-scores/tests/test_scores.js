@@ -1,5 +1,5 @@
 import {
-    LEAGUES, attachLive, golfScores, lastGame, lastPlayText, mlbLive, wrapLines, nextGame, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames,
+    LEAGUES, attachLive, compactSchedule, golfScores, lastGame, lastPlayText, mlbLive, wrapLines, nextGame, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames,
 } from '../extension/sports-scores@local/scores.js';
 
 function assert(condition, message) {
@@ -90,6 +90,15 @@ const scheduled = (id, date, state, shortName = 'GB @ CHI') => ({
         ],
     }],
 });
+const fullSchedule = {events: [
+    {...scheduled('old', '2026-11-27T18:00:00Z', 'post'), unused: 'large response field'},
+    scheduled('next', '2026-12-06T18:00:00Z', 'pre'),
+]};
+const compact = compactSchedule(fullSchedule);
+assert(!('unused' in compact.events[0]) &&
+    JSON.stringify(scheduleExtras(compact, 'Chicago Bears', [], Date.parse('2026-11-28T12:00:00Z'))) ===
+    JSON.stringify(scheduleExtras(fullSchedule, 'Chicago Bears', [], Date.parse('2026-11-28T12:00:00Z'))),
+    'Compacted schedules must discard unused fields while preserving displayed games');
 const next = nextGame({events: [
     scheduled('3', '2026-12-13T18:00:00Z', 'pre', 'DET @ CHI'),
     scheduled('1', '2026-09-13T18:00:00Z', 'post'),

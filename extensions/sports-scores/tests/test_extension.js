@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {LEAGUES, MLB_PREVIEW_DATA, NFL_PREVIEW_DATA, PGA_PREVIEW_DATA, attachLive, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from '../extension/sports-scores@local/scores.js';
+import {LEAGUES, MLB_PREVIEW_DATA, NFL_PREVIEW_DATA, PGA_PREVIEW_DATA, attachLive, compactSchedule, golfScores, lastPlayText, mlbLive, pendingTeams, recentGames, scheduleExtras, teamScores, withNextGames, wrapLines} from '../extension/sports-scores@local/scores.js';
 
 const root = Gio.File.new_for_path(System.programInvocationName).get_parent().get_parent();
 const file = root.get_child('extension').get_child('sports-scores@local').get_child('widget.js');
@@ -132,16 +132,38 @@ const timers = {
     SOURCE_CONTINUE: true,
     timeout_add_seconds: () => 1,
     source_remove: () => {},
+    build_filenamev: parts => parts.join('/'),
 };
+const backendProcesses = [];
+class BackendProcess {
+    constructor(args) {
+        this.args = args;
+        backendProcesses.push(this);
+    }
+    communicate_async(input, cancellable, callback) { this.callback = callback; }
+    communicate_finish(result) {
+        return [true, {get_data: () => new TextEncoder().encode(result.output ?? '')},
+            {get_data: () => new TextEncoder().encode(result.error ?? '')}];
+    }
+    get_successful() { return this.success; }
+    get_if_exited() { return true; }
+    get_exit_status() { return 1; }
+    force_exit() { this.killed = true; }
+    complete(output = '', error = '') {
+        this.success = !error;
+        this.callback(this, {output, error});
+    }
+}
 const cancellables = {
-    Cancellable: class { cancel() {} },
+    Subprocess: {new: args => new BackendProcess(args)},
+    SubprocessFlags: {STDOUT_PIPE: 1, STDERR_PIPE: 2},
     BytesIcon: {new: bytes => ({bytes})},
 };
-const makeExtension = (leagues, teams) => {
+const makeExtension = (leagues, teams, nativeRequests = false) => {
     const settings = new Settings(teams);
-    return new Function(
+    const Widget = new Function(
         'Clutter', 'Gio', 'GLib', 'Soup', 'St', 'Extension', 'Main', 'PopupMenu',
-        'LEAGUES', 'attachLive', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'recentGames', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
+        'LEAGUES', 'attachLive', 'compactSchedule', 'lastPlayText', 'mlbLive', 'golfScores', 'teamScores', 'pendingTeams', 'recentGames', 'scheduleExtras', 'withNextGames', 'wrapLines', 'global', source)(
         {ActorAlign: {CENTER: 0}, EVENT_PROPAGATE: false, EVENT_STOP: true}, cancellables, timers, soup,
         {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor, DrawingArea: Actor, Widget: Actor,
             Side: {LEFT: 1}},
@@ -153,7 +175,30 @@ const makeExtension = (leagues, teams) => {
             }
             openPreferences() { this.preferencesOpened = true; }
         }, main, {PopupMenu: Menu, PopupMenuManager: MenuManager},
-        leagues, attachLive, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, recentGames, scheduleExtras, withNextGames, wrapLines, shellGlobal);
+        leagues, attachLive, compactSchedule, lastPlayText, mlbLive, golfScores, teamScores, pendingTeams, recentGames, scheduleExtras, withNextGames, wrapLines, shellGlobal);
+    if (nativeRequests)
+        return Widget;
+    return class extends Widget {
+        enable() {
+            this._session = new Session();
+            super.enable();
+        }
+        _request(url, callback) {
+            const session = this._session;
+            session.send_and_read_async({url}, 0, null, (source, result) => {
+                if (!this._enabled || this._session !== session)
+                    return;
+                let bytes;
+                let error;
+                try {
+                    bytes = source.send_and_read_finish(result);
+                } catch (caught) {
+                    error = caught;
+                }
+                callback(error, bytes);
+            });
+        }
+    };
 };
 
 const Extension = makeExtension({
@@ -214,11 +259,14 @@ assert(!extension._sections.NFL.visible && extension._widget.visible,
 const bearsSchedule = LEAGUES.NFL.schedules['Chicago Bears'];
 lastRequest(firstSession, bearsSchedule).callback(firstSession, {events: [{
     id: '9', date: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString(), shortName: 'JAX @ CHI',
+    unused: 'large response field',
     competitions: [{
         status: {type: {state: 'pre', shortDetail: '12/6 - 1:00 PM EST'}},
         competitors: [{homeAway: 'home', team: {}}, {homeAway: 'away', team: {}}],
     }],
 }]});
+assert(!('unused' in extension._schedules.get(bearsSchedule).data.events[0]),
+    'Schedule cache should not retain unused response fields');
 const nextCard = extension._sections.NFL.children[1];
 assert(extension._sections.NFL.visible && nextCard.children[0].text === 'Next:' && nextCard.children[2].text === 'JAX' &&
     nextCard.children[5].text === 'CHI' && nextCard.children.length === 7,
@@ -337,6 +385,9 @@ assert(upcomingCard.children.length === 6 && upcomingCard.children[1].text === '
     'Upcoming games should fit on one line without placeholder scores');
 extension.disable();
 assert(menu.destroyed && menu.actor.destroyed, 'Disabling should remove the context menu');
+assert(extension._schedules.size === 0 && extension._logos.size === 0 &&
+    Object.keys(extension._results).length === 0,
+    'Disabling should release cached response data');
 extension.enable();
 firstSession.requests[1].callback(firstSession, {events: []});
 assert(extension._sections.MLB.children[1].text === 'Loading scores...',
@@ -363,6 +414,21 @@ assert(!selection._sections.MLB.visible &&
 lastRequest(selection._session, LEAGUES.NFL.url).callback(selection._session, {events: []});
 assert(lastRequest(selection._session, LEAGUES.NFL.schedules['Green Bay Packers']),
     'A newly selected team should load its schedule');
+selection._schedules.set(LEAGUES.NFL.schedules['Green Bay Packers'], {time: 0, data: {events: []}});
+selection._refresh();
+assert(selection._schedules.size === 0, 'Expired schedule responses should be released');
+selection._schedules.set(LEAGUES.NFL.schedules['Green Bay Packers'], {time: Date.now(), data: {events: []}});
+selection._settings.set_strv('teams', []);
+lastRequest(selection._session, LEAGUES.NFL.schedules['Green Bay Packers'])
+    .callback(selection._session, {events: []});
+assert(selection._schedules.size === 0, 'Schedules for deselected teams should be released');
+for (let i = 0; i < 128; i++)
+    selection._logos.set(`old-${i}`, {bytes: {}, icons: new Set()});
+selection._loadLogo('https://a.espncdn.com/new.png', new Actor());
+lastRequest(selection._session, 'https://a.espncdn.com/new.png')
+    .callback(selection._session, {image: true});
+assert(selection._logos.size === 128 && !selection._logos.has('old-0'),
+    'Completed logo cache entries should be bounded and old entries evicted');
 selection.disable();
 
 const OffseasonExtension = makeExtension({
@@ -488,6 +554,15 @@ assert(fills(diamond) === 1, 'Only the occupied base should be filled');
 assert(fills(counts.children[0].children[1]) === 0 && fills(counts.children[1].children[1]) === 0 &&
     fills(counts.children[2].children[1]) === 2,
     'The ball, strike and out indicators should fill one dot per count');
+liveWidget._refreshLastPlay('MLB', LEAGUES.MLB, 77);
+const stalePlay = requestFor(LEAGUES.MLB.playUrl(77));
+liveWidget._refreshLeague('MLB', liveWidget._leagues.MLB);
+requestFor(LEAGUES.MLB.url).callback(liveSession, {events: []});
+stalePlay.callback(liveSession, {liveData: {plays: {allPlays: [
+    {result: {description: 'Outdated play'}, about: {isComplete: true}},
+]}}});
+assert(Object.keys(liveWidget._lastPlays).length === 0,
+    'Completed games must release last plays and ignore late play responses');
 const nflRequests = () => liveSession.requests.filter(item => item.message.url === LEAGUES.NFL.url).length;
 requestFor(LEAGUES.NFL.url).callback(liveSession, {events: [{id: '7', competitions: [{
     status: {type: {state: 'in', shortDetail: 'Q1'}},
@@ -558,6 +633,46 @@ assert(formNfl.children.length === 3 && formNfl.children[1].children[0].children
     formNfl.children[1].children[2].text.startsWith('Final') && formNfl.children[2].children[0].text === 'Next:',
     'The previous final score should show above the next game');
 form.disable();
+
+const BackendExtension = makeExtension(LEAGUES, [], true);
+const backendWidget = new BackendExtension();
+backendWidget.path = '/extension';
+backendWidget._enabled = true;
+backendWidget._processes = new Set();
+backendWidget._requestQueue = [];
+const backendResults = [];
+for (let i = 0; i < 5; i++)
+    backendWidget._request(`request-${i}`, (error, bytes) =>
+        backendResults.push(error ? error.message : new TextDecoder().decode(bytes.get_data())));
+assert(backendProcesses.length === 4 && backendWidget._requestQueue.length === 1,
+    'Backend concurrency should be limited and excess requests queued');
+backendProcesses[0].complete('response');
+assert(backendResults[0] === 'response' && backendProcesses.length === 5 &&
+    backendWidget._requestQueue.length === 0,
+    'A finished request should deliver bytes and start the next queued request');
+backendProcesses[1].complete('', 'backend failed');
+assert(backendResults[1] === 'backend failed', 'Backend errors should be delivered to the caller');
+const oldProcesses = backendWidget._processes;
+backendWidget._enabled = false;
+backendWidget._processes = new Set();
+backendWidget._enabled = true;
+backendProcesses[2].complete('stale');
+assert(backendResults.length === 2 && !oldProcesses.has(backendProcesses[2]),
+    'An old backend completion should be reaped without updating a re-enabled widget');
+const cancellableWidget = new BackendExtension();
+cancellableWidget.path = '/extension';
+cancellableWidget.enable();
+for (let i = 0; i < 5; i++)
+    cancellableWidget._request(`queued-${i}`, () => { throw new Error('Cancelled request was delivered'); });
+const running = [...cancellableWidget._processes];
+assert(running.length === 4 && cancellableWidget._requestQueue.length === 2,
+    'Requests should queue when backend processes are busy');
+cancellableWidget.disable();
+assert(running.every(process => process.killed) && cancellableWidget._processes.size === 0 &&
+    cancellableWidget._requestQueue.length === 0,
+    'Disabling must terminate child processes and discard queued requests');
+for (const process of running)
+    process.complete();
 
 const NflPreviewExtension = makeExtension({
     ...LEAGUES, MLB: {...LEAGUES.MLB, preview: null}, PGA: {...LEAGUES.PGA, preview: null},
