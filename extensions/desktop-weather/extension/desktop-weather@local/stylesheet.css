@@ -140,3 +140,44 @@
 .desktop-weather-settings-icon {
     icon-size: 12px;
 }
+
+.desktop-weather-settings-content {
+    min-width: 340px;
+    spacing: 10px;
+}
+
+.desktop-weather-settings-title {
+    padding-bottom: 4px;
+    font-size: 18px;
+    font-weight: bold;
+}
+
+.desktop-weather-settings-label {
+    padding-top: 4px;
+    font-size: 13px;
+    font-weight: bold;
+}
+
+.desktop-weather-settings-entry {
+    padding: 8px;
+    border-radius: 6px;
+}
+
+.desktop-weather-unit-row {
+    spacing: 8px;
+}
+
+.desktop-weather-unit-button {
+    min-width: 100px;
+    padding: 8px 12px;
+    border-radius: 6px;
+}
+
+.desktop-weather-unit-button.selected {
+    background-color: rgba(98, 160, 234, 0.35);
+}
+
+.desktop-weather-settings-error {
+    color: #ff8a8a;
+    font-size: 12px;
+}
