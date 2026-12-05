@@ -45,6 +45,22 @@ static async Task CheckForecastAsync(
     Assert(result.WindDirection == 225, "Current wind direction was not mapped");
     Assert(result.WeatherCode == 61 && result.Conditions == "Slight rain",
         "Current weather description was not mapped");
+    var presentation = new WeatherPresentation();
+    var view = presentation.Create(result, null, now);
+    Assert(view.Temperature == "10°F" && view.FeelsLike.Value == "9°" &&
+        view.Humidity.Value == "50%" && view.Wind.Caption == "WIND TO NE" &&
+        view.Wind.Value == "5 mph" && view.Icon == "weather-showers" &&
+        view.CurrentTooltip == "Sunrise 6:30 AM\nSunset 6:45 PM",
+        "Current conditions were not formatted for display");
+    Assert(view.Hourly[1].Icon == "weather-showers" && view.Hourly[1].Temperature == "11°" &&
+        view.Hourly[3].Icon == "weather-windy" && view.Hourly[3].Tooltip.Contains("Wind 26 mph"),
+        "Hourly display formatting changed");
+    var tornado = presentation.Create(result with {WeatherCode = 19, WindSpeed = 25.1}, null, now);
+    Assert(tornado.Icon == "weather-tornado" && tornado.Wind.Value == "25.1 mph",
+        "Tornado precedence or wind threshold formatting changed");
+    var windy = presentation.Create(result with {WindSpeed = 25}, null, now);
+    Assert(windy.Icon == "weather-showers", "Wind at the threshold must not use the wind icon");
+    CheckAlerts(presentation, result, now);
     Assert(result.Sunrise == "6:30 AM" && result.Sunset == "6:45 PM",
         "Today's local sunrise and sunset were not mapped");
     Assert(result.Hourly.Count == 6, "Forecast must contain exactly six hours");
@@ -97,6 +113,33 @@ static async Task CheckForecastAsync(
         handler.ForecastUri.Query.Contains("timeformat=unixtime") &&
         handler.ForecastUri.Query.Contains("temperature_unit=fahrenheit") &&
         handler.ForecastUri.Query.Contains("wind_speed_unit=mph"), "Forecast request parameters are incorrect");
+}
+
+static void CheckAlerts(WeatherPresentation presentation, WidgetWeather weather, DateTimeOffset now)
+{
+    var seconds = now.ToUnixTimeSeconds();
+    PrecipitationForecast Forecast(bool wet, params string[] values) => new(wet,
+        values.Select((value, index) => new PrecipitationPeriod(seconds + index * 900,
+            value.Contains('r'), value.Contains('s'))).ToArray());
+    WeatherView Render(string location, PrecipitationForecast forecast, AlertState? state) =>
+        presentation.Create(weather with {Location = location, Precipitation = forecast}, state, now);
+
+    var current = Render("City", Forecast(true, "r", "r", "r", "r", "r"), null);
+    Assert(current.Alert is null, "Continuing precipitation must not alert");
+    current = Render("City", Forecast(false, "", "", "", "", "r"), current.AlertState);
+    Assert(current.Alert?.Title == "Rain expected", "Rain at the one-hour boundary must alert");
+    current = Render("City", Forecast(false, "", "", "", "r", "r"), current.AlertState);
+    Assert(current.Alert is null, "An existing precipitation alert must not repeat");
+    current = Render("City", Forecast(true, "r", "r", "r", "r", "r"), current.AlertState);
+    current = Render("City", Forecast(false, "", "s", "s", "", ""), current.AlertState);
+    Assert(current.Alert?.Title == "Snow expected", "A new episode must alert after precipitation stops");
+    current = Render("Another City", Forecast(false, "rs", "rs", "", "", ""), current.AlertState);
+    Assert(current.Alert?.Title == "Rain and snow expected" && current.Alert.Body.Contains("Another City"),
+        "A new location must get its own alert");
+    current = Render("Cancelled", Forecast(false, "", "r", "r", "", ""), current.AlertState);
+    current = Render("Cancelled", Forecast(false, "", "", "", "", ""), current.AlertState);
+    current = Render("Cancelled", Forecast(false, "", "r", "r", "", ""), current.AlertState);
+    Assert(current.Alert?.Title == "Rain expected", "A cancelled forecast must be able to alert again");
 }
 
 static async Task CheckIncompletePrecipitationAsync()

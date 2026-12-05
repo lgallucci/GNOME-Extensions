@@ -16,7 +16,6 @@ export default class DesktopWeatherExtension extends Extension {
         this._enabled = true;
         this._hasWeather = false;
         this._precipitationAlert = null;
-        this._precipitationLocation = null;
         this._colorIcons = false;
         this._settingsInvalid = false;
         try {
@@ -70,7 +69,7 @@ export default class DesktopWeatherExtension extends Extension {
         };
         addRow(['feelsLike', 'humidity', 'wind']);
         this._weatherIcon = new St.Icon({
-            icon_name: this._weatherIconForCode(3, 'large'),
+            icon_name: this._iconName('weather-overcast', 'large'),
             style_class: 'desktop-weather-icon',
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -101,7 +100,7 @@ export default class DesktopWeatherExtension extends Extension {
             style_class: 'desktop-weather-tooltip',
             visible: false,
         });
-        this._addForecastTarget(this._weatherIcon, 'current', '', -1);
+        this._addForecastTarget(this._weatherIcon, 'current', '', 'weather-overcast');
         const forecastTabs = new St.BoxLayout({style_class: 'desktop-weather-forecast-tabs'});
         this._hourlyTabSlot = new St.Widget({width: 72, height: 24});
         this._dailyTabSlot = new St.Widget({width: 72, height: 24});
@@ -270,14 +269,14 @@ export default class DesktopWeatherExtension extends Extension {
         this._tooltip.set_position(x, Math.max(area.y, Math.min(y, area.y + area.height - height)));
     }
 
-    _addForecastTarget(icon, mode, conditions, weatherCode, isDay = true, isWindy = false) {
+    _addForecastTarget(icon, mode, conditions, iconName) {
         const actor = new St.Widget({
             reactive: true,
             track_hover: true,
             visible: this._targetShown(mode),
             accessible_name: conditions,
         });
-        const target = {icon, actor, mode, conditions, weatherCode, isDay, isWindy};
+        const target = {icon, actor, mode, conditions, iconName};
         this._forecastTargets.push(target);
         global.window_group.add_child(actor);
         icon.connect('notify::allocation', () => this._position());
@@ -348,9 +347,9 @@ export default class DesktopWeatherExtension extends Extension {
         try {
             const executable = GLib.build_filenamev([this.path, 'backend', 'DesktopWeather.Backend']);
             const process = Gio.Subprocess.new([executable],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+                Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
             this._process = process;
-            process.communicate_utf8_async(null, null, (source, result) => {
+            process.communicate_utf8_async(JSON.stringify(this._precipitationAlert), null, (source, result) => {
                 try {
                     const [, stdout, stderr] = source.communicate_utf8_finish(result);
                     if (!this._enabled || this._process !== process)
@@ -359,71 +358,36 @@ export default class DesktopWeatherExtension extends Extension {
                         throw new Error(stderr.trim() || `Backend exited with status ${source.get_exit_status()}`);
 
                     const weather = JSON.parse(stdout);
-                    if (!Array.isArray(weather.hourly) || weather.hourly.length !== 6 ||
-                        weather.hourly.some(hour => typeof hour?.time !== 'string' ||
-                            typeof hour.temperature !== 'number' || !Number.isFinite(hour.temperature) ||
-                            typeof hour.conditions !== 'string' || !Number.isInteger(hour.weatherCode) ||
-                            typeof hour.isDay !== 'boolean' || !Number.isFinite(hour.windSpeed) ||
-                            hour.windSpeed < 0))
-                        throw new Error('Backend returned an invalid hourly forecast');
-                    if (!Array.isArray(weather.daily) || weather.daily.length !== 6 ||
-                        weather.daily.some(day => typeof day?.date !== 'string' ||
-                            !/^\d{4}-\d{2}-\d{2}$/.test(day.date) ||
-                            typeof day.sunrise !== 'string' || typeof day.sunset !== 'string' ||
-                            !Number.isFinite(day.high) || !Number.isFinite(day.low) ||
-                            typeof day.conditions !== 'string' || !Number.isInteger(day.weatherCode) ||
-                            !Number.isFinite(day.windSpeedMax) || day.windSpeedMax < 0))
-                        throw new Error('Backend returned an invalid daily forecast');
-                    if (typeof weather.isDay !== 'boolean')
-                        throw new Error('Backend returned invalid current day/night status');
-                    if (!Number.isInteger(weather.weatherCode))
-                        throw new Error('Backend returned an invalid current weather code');
-                    if (typeof weather.sunrise !== 'string' || typeof weather.sunset !== 'string')
-                        throw new Error('Backend returned invalid sunrise or sunset data');
-                    if (!Number.isFinite(weather.windSpeed) || weather.windSpeed < 0 ||
-                        !['mph', 'km/h'].includes(weather.windUnit))
-                        throw new Error('Backend returned invalid wind data');
-                    if (!Number.isInteger(weather.windDirection) ||
-                        weather.windDirection < 0 || weather.windDirection > 360)
-                        throw new Error('Backend returned invalid wind direction');
-                    const precipitation = weather.precipitation;
-                    if (typeof weather.location !== 'string' ||
-                        typeof precipitation?.isPrecipitating !== 'boolean' ||
-                        !Array.isArray(precipitation.periods) || precipitation.periods.length !== 5 ||
-                        precipitation.periods.some((period, index) =>
-                            !Number.isSafeInteger(period?.startTime) ||
-                            typeof period.rain !== 'boolean' || typeof period.snow !== 'boolean' ||
-                            (index > 0 && period.startTime - precipitation.periods[index - 1].startTime !== 900)))
-                        throw new Error('Backend returned an invalid precipitation forecast');
+                    const strings = (value, keys) => value && keys.every(key => typeof value[key] === 'string');
+                    if (!strings(weather, ['location', 'temperature', 'conditions', 'icon', 'currentTooltip', 'status']) ||
+                        !['feelsLike', 'humidity', 'wind'].every(key => strings(weather[key], ['caption', 'value'])) ||
+                        !Array.isArray(weather.hourly) || weather.hourly.length !== 6 ||
+                        !weather.hourly.every(hour => strings(hour, ['time', 'temperature', 'tooltip', 'accessibleName', 'icon'])) ||
+                        !Array.isArray(weather.daily) || weather.daily.length !== 6 ||
+                        !weather.daily.every(day => strings(day, ['time', 'high', 'low', 'tooltip', 'accessibleName', 'icon'])) ||
+                        !strings(weather.alertState, ['location']) ||
+                        ![null, true, false].includes(weather.alertState.sawDry) ||
+                        ![null, true, false].includes(weather.alertState.sawWet) ||
+                        (weather.alert !== null && !strings(weather.alert, ['title', 'body'])))
+                        throw new Error('Backend returned an invalid weather view');
                     this._location.text = weather.location;
-                    this._temperature.text = `${Math.round(weather.temperature)}°${weather.temperatureUnit}`;
+                    this._temperature.text = weather.temperature;
                     this._conditions.text = weather.conditions;
-                    this._currentIsDay = weather.isDay;
-                    this._currentWeatherCode = weather.weatherCode;
-                    this._currentIsWindy = this._isWindy(weather.windSpeed, weather.windUnit);
-                    this._weatherIcon.icon_name = this._weatherIconForCode(
-                        weather.weatherCode, 'large', weather.isDay, this._currentIsWindy);
-                    const roundedWind = Math.round(weather.windSpeed);
-                    const displayedWind = this._currentIsWindy && !this._isWindy(roundedWind, weather.windUnit)
-                        ? weather.windSpeed : roundedWind;
-                    const stats = {
-                        feelsLike: ['FEELS LIKE', `${Math.round(weather.feelsLike)}°`],
-                        humidity: ['HUMIDITY', `${weather.humidity}%`],
-                        wind: [`WIND TO ${this._windDirectionForDegrees(weather.windDirection)}`,
-                            `${displayedWind} ${weather.windUnit}`],
-                    };
+                    this._currentIcon = weather.icon;
+                    this._weatherIcon.icon_name = this._iconName(weather.icon, 'large');
                     this._forecastTargets.find(target => target.mode === 'current').conditions =
-                        `Sunrise ${weather.sunrise}\nSunset ${weather.sunset}`;
-                    for (const [key, [caption, value]] of Object.entries(stats)) {
-                        this._stats[key].caption.text = caption;
-                        this._stats[key].value.text = value;
+                        weather.currentTooltip;
+                    for (const key of ['feelsLike', 'humidity', 'wind']) {
+                        this._stats[key].caption.text = weather[key].caption;
+                        this._stats[key].value.text = weather[key].value;
                     }
-                    this._updateHourly(weather.hourly, weather.windUnit);
-                    this._updateDaily(weather.daily, weather.windUnit);
-                    this._status.text = 'Open-Meteo · Updated ' +
-                        GLib.DateTime.new_now_local().format('%I:%M %p');
+                    this._updateHourly(weather.hourly);
+                    this._updateDaily(weather.daily);
+                    this._status.text = weather.status;
                     this._hasWeather = true;
-                    this._checkPrecipitationAlert(weather.location, precipitation);
+                    this._precipitationAlert = weather.alertState;
+                    if (weather.alert)
+                        this._notifyAlert(weather.alert.title, weather.alert.body);
                 } catch (error) {
                     if (this._enabled && this._process === process)
                         this._showError(error);
@@ -437,57 +401,19 @@ export default class DesktopWeatherExtension extends Extension {
         }
     }
 
-    _checkPrecipitationAlert(location, forecast, now = Date.now() / 1000) {
-        if (this._precipitationLocation !== location) {
-            this._precipitationLocation = location;
-            this._precipitationAlert = null;
-        }
-
-        const wet = forecast.isPrecipitating;
-        const periods = forecast.periods.filter(period => period.startTime <= now + 3600 &&
-            period.startTime + 900 > now);
-        let alert = this._precipitationAlert;
-        if (alert) {
-            if (!wet && alert.sawWet)
-                alert = null;
-            else if (!wet)
-                alert.sawDry = true;
-            else if (alert.sawDry)
-                alert.sawWet = true;
-            if (!wet && !periods.some(period => period.rain || period.snow))
-                alert = null;
-        }
-        this._precipitationAlert = alert;
-
-        let previousWet = wet;
-        for (const period of periods) {
-            const periodWet = period.rain || period.snow;
-            if (!previousWet && periodWet && !alert) {
-                const kind = period.rain && period.snow ? 'Rain and snow' : period.snow ? 'Snow' : 'Rain';
-                this._notifyAlert(`${kind} expected`, `${kind} may start in ${location} within the next hour.`);
-                this._precipitationAlert = {sawDry: !wet, sawWet: false};
-                break;
-            }
-            previousWet = periodWet;
-        }
-    }
-
     _notifyAlert(title, body) {
         Main.notify(title, body);
     }
 
-    _updateHourly(hours, windUnit) {
+    _updateHourly(hours) {
         this._clearForecastTargets('hourly');
         this._hourly.destroy_all_children();
         for (const hour of hours) {
-            const isWindy = this._isWindy(hour.windSpeed, windUnit);
-            const conditions = isWindy
-                ? `${hour.conditions} · Wind ${hour.windSpeed} ${windUnit}` : hour.conditions;
             const column = new St.BoxLayout({
                 style_class: 'desktop-weather-hour',
                 vertical: true,
                 x_expand: true,
-                accessible_name: `${hour.time}, ${conditions}, ${Math.round(hour.temperature)} degrees`,
+                accessible_name: hour.accessibleName,
             });
             column.add_child(new St.Label({
                 style_class: 'desktop-weather-hour-time',
@@ -496,14 +422,14 @@ export default class DesktopWeatherExtension extends Extension {
             }));
             const icon = new St.Icon({
                 style_class: 'desktop-weather-hour-icon',
-                icon_name: this._weatherIconForCode(hour.weatherCode, 'small', hour.isDay, isWindy),
+                icon_name: this._iconName(hour.icon, 'small'),
                 x_align: Clutter.ActorAlign.CENTER,
             });
             column.add_child(icon);
-            this._addForecastTarget(icon, 'hourly', conditions, hour.weatherCode, hour.isDay, isWindy);
+            this._addForecastTarget(icon, 'hourly', hour.tooltip, hour.icon);
             column.add_child(new St.Label({
                 style_class: 'desktop-weather-hour-temperature',
-                text: `${Math.round(hour.temperature)}°`,
+                text: hour.temperature,
                 x_align: Clutter.ActorAlign.CENTER,
             }));
             this._hourly.add_child(column);
@@ -512,51 +438,36 @@ export default class DesktopWeatherExtension extends Extension {
         this._restackControls();
     }
 
-    _windDirectionForDegrees(degrees) {
-        const directions = [
-            'N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
-            'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW',
-        ];
-        return directions[Math.round(((degrees + 180) % 360) / 22.5) % directions.length];
-    }
-
-    _updateDaily(days, windUnit) {
+    _updateDaily(days) {
         this._clearForecastTargets('daily');
         this._daily.destroy_all_children();
         for (const day of days) {
-            const isWindy = this._isWindy(day.windSpeedMax, windUnit);
-            const conditions = isWindy
-                ? `${day.conditions} · Max wind ${day.windSpeedMax} ${windUnit}` : day.conditions;
-            const [year, month, date] = day.date.split('-').map(Number);
-            const label = GLib.DateTime.new_utc(year, month, date, 12, 0, 0).format('%a %d');
-            const high = Math.round(day.high);
-            const low = Math.round(day.low);
             const column = new St.BoxLayout({
                 style_class: 'desktop-weather-hour',
                 vertical: true,
                 x_expand: true,
-                accessible_name: `${day.date}, ${conditions}, high ${high} degrees, low ${low} degrees`,
+                accessible_name: day.accessibleName,
             });
             column.add_child(new St.Label({
                 style_class: 'desktop-weather-hour-time',
-                text: label,
+                text: day.time,
                 x_align: Clutter.ActorAlign.CENTER,
             }));
             const icon = new St.Icon({
                 style_class: 'desktop-weather-hour-icon',
-                icon_name: this._weatherIconForCode(day.weatherCode, 'small', true, isWindy),
+                icon_name: this._iconName(day.icon, 'small'),
                 x_align: Clutter.ActorAlign.CENTER,
             });
             column.add_child(icon);
-            this._addForecastTarget(icon, 'daily', conditions, day.weatherCode, true, isWindy);
+            this._addForecastTarget(icon, 'daily', day.tooltip, day.icon);
             column.add_child(new St.Label({
                 style_class: 'desktop-weather-hour-temperature',
-                text: `${high}°`,
+                text: day.high,
                 x_align: Clutter.ActorAlign.CENTER,
             }));
             column.add_child(new St.Label({
                 style_class: 'desktop-weather-hour-time',
-                text: `${low}°`,
+                text: day.low,
                 x_align: Clutter.ActorAlign.CENTER,
             }));
             this._daily.add_child(column);
@@ -564,48 +475,17 @@ export default class DesktopWeatherExtension extends Extension {
         this._restackControls();
     }
 
-    _isWindy(windSpeed, windUnit) {
-        return windSpeed > (windUnit === 'mph' ? 25 : 25 * 1.609344);
-    }
-
-    _weatherIconForCode(weatherCode, size = 'small', isDay = true, isWindy = false) {
-        let icon;
-        if (weatherCode === 19)
-            icon = 'weather-tornado';
-        else if (isWindy)
-            icon = 'weather-windy';
-        else if (weatherCode === 0)
-            icon = isDay ? 'weather-clear' : 'weather-clear-night';
-        else if (weatherCode === 1 || weatherCode === 2)
-            icon = isDay ? 'weather-few-clouds' : 'weather-few-clouds-night';
-        else if (weatherCode === 3)
-            icon = 'weather-overcast';
-        else if (weatherCode === 45 || weatherCode === 48)
-            icon = 'weather-fog';
-        else if ([51, 53, 55, 56, 57].includes(weatherCode))
-            icon = 'weather-showers-scattered';
-        else if ([61, 63, 65, 66, 67, 80, 81, 82].includes(weatherCode))
-            icon = 'weather-showers';
-        else if ([71, 73, 75, 77, 85, 86].includes(weatherCode))
-            icon = 'weather-snow';
-        else if (weatherCode === 95 || weatherCode === 96 || weatherCode === 97 || weatherCode === 99)
-            icon = 'weather-storm';
-        else
-            icon = 'weather-severe-alert';
-
+    _iconName(icon, size) {
         return this._colorIcons ? `${icon}-${size}` : `${icon}-symbolic`;
     }
 
     _setColorIcons(enabled) {
         this._colorIcons = enabled;
         if (this._weatherIcon)
-            this._weatherIcon.icon_name = this._weatherIconForCode(
-                this._currentWeatherCode ?? -1, 'large', this._currentIsDay ?? true,
-                this._currentIsWindy ?? false);
+            this._weatherIcon.icon_name = this._iconName(this._currentIcon ?? 'weather-severe-alert', 'large');
         for (const target of this._forecastTargets) {
             if (target.mode !== 'current')
-                target.icon.icon_name = this._weatherIconForCode(
-                    target.weatherCode, 'small', target.isDay, target.isWindy);
+                target.icon.icon_name = this._iconName(target.iconName, 'small');
         }
     }
 
@@ -613,9 +493,8 @@ export default class DesktopWeatherExtension extends Extension {
         console.error(`Desktop Weather: ${error.message}`);
         if (!this._hasWeather) {
             this._conditions.text = 'Weather unavailable';
-            this._currentWeatherCode = -1;
-            this._currentIsWindy = false;
-            this._weatherIcon.icon_name = this._weatherIconForCode(this._currentWeatherCode, 'large');
+            this._currentIcon = 'weather-severe-alert';
+            this._weatherIcon.icon_name = this._iconName(this._currentIcon, 'large');
         }
         this._status.text = 'Update failed; see GNOME Shell logs';
     }
@@ -642,6 +521,9 @@ export default class DesktopWeatherExtension extends Extension {
         this._widget.disconnect(this._allocationChangedId);
         for (const target of this._forecastTargets)
             target.actor.destroy();
+        this._forecastTargets = [];
+        this._tooltipTarget = null;
+        this._precipitationAlert = null;
         for (const actor of [this._hourlyTab, this._dailyTab, this._tooltip])
             actor.destroy();
         this._widget.destroy();

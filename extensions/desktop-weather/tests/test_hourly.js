@@ -24,6 +24,8 @@ class Actor {
         this.handlers.set(signal, callback);
     }
 
+    disconnect() {}
+
     emit(signal) {
         this.handlers.get(signal)?.();
     }
@@ -78,12 +80,27 @@ const windowGroup = {
         this.children.splice(this.children.indexOf(sibling) + 1, 0, child);
     },
 };
-const layoutManager = {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}, monitors: [{}]};
-const Widget = new Function('Extension', 'St', 'Clutter', 'GLib', 'Meta', 'Main', 'global', source)(
-    class {}, {BoxLayout: Actor, Label: Actor, Icon: Actor, Widget: Actor}, {ActorAlign: {CENTER: 0}}, GLib,
+const layoutManager = {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}, monitors: [{}],
+    disconnect: () => {}};
+const processes = [];
+class Process {
+    communicate_utf8_async(input, cancellable, callback) { this.input = input; this.callback = callback; }
+    communicate_utf8_finish(result) { return [true, JSON.stringify(result), '']; }
+    get_successful() { return true; }
+    force_exit() { this.killed = true; }
+    complete(result) { this.callback(this, result); }
+}
+const gio = {
+    Subprocess: {new: () => { const process = new Process(); processes.push(process); return process; }},
+    SubprocessFlags: {STDIN_PIPE: 1, STDOUT_PIPE: 2, STDERR_PIPE: 4},
+};
+const Widget = new Function('Extension', 'St', 'Clutter', 'Gio', 'GLib', 'Meta', 'Main', 'global', source)(
+    class {}, {BoxLayout: Actor, Label: Actor, Icon: Actor, Widget: Actor}, {ActorAlign: {CENTER: 0}}, gio, GLib,
     {WindowType: {DESKTOP: 0}}, {layoutManager},
     {
         window_group: windowGroup,
+        display: {disconnect: () => {}},
+        window_manager: {disconnect: () => {}},
         workspace_manager: {get_active_workspace: () => ({
             get_work_area_for_monitor: index => ({x: index * 1000, y: 0, width: 300, height: 200}),
         })},
@@ -144,13 +161,14 @@ assert(windowGroup.children.indexOf(background) < windowGroup.children.indexOf(w
 
 const hours = Array.from({length: 6}, (_, i) => ({
     time: `${String(i).padStart(2, '0')}:00`,
-    temperature: i - 2,
-    conditions: i === 1 ? 'Slight rain' : i === 2 ? 'Mainly clear' : i === 3 ? 'Heavy rain' : 'Clear sky',
-    weatherCode: i === 1 ? 61 : i === 2 ? 1 : i === 3 ? 65 : 0,
-    isDay: i < 2,
-    windSpeed: i === 3 ? 25.1 : 25,
+    temperature: `${i - 2}°`,
+    tooltip: i === 1 ? 'Slight rain' : i === 2 ? 'Mainly clear' :
+        i === 3 ? 'Heavy rain · Wind 25.1 mph' : 'Clear sky',
+    icon: i === 1 ? 'weather-showers' : i === 2 ? 'weather-few-clouds-night' :
+        i === 3 ? 'weather-windy' : 'weather-clear',
+    accessibleName: 'Forecast',
 }));
-widget._updateHourly(hours, 'mph');
+widget._updateHourly(hours);
 assert(widget._hourly.children.length === 6, 'Expected six hourly forecast columns');
 const rain = widget._hourly.children[1];
 assert(rain.children[0].text === '01:00', 'Hour label is incorrect');
@@ -158,26 +176,9 @@ assert(rain.children[1].icon_name === 'weather-showers-symbolic', 'Forecast icon
 assert(rain.children[2].text === '-1°', 'Forecast temperature is incorrect');
 assert(widget._hourly.children[2].children[1].icon_name === 'weather-few-clouds-night-symbolic',
     'Mainly clear nighttime forecast must use the night icon');
-assert(widget._weatherIconForCode(1, 'large', false) === 'weather-few-clouds-night-symbolic' &&
-    widget._weatherIconForCode(1, 'large', true) === 'weather-few-clouds-symbolic' &&
-    widget._weatherIconForCode(0, 'large', true) === 'weather-clear-symbolic',
-    'WMO clear-sky codes must select distinct daytime and nighttime icons');
 assert(widget._hourly.children[3].children[1].icon_name === 'weather-windy-symbolic' &&
     widget._forecastTargets[3].actor.accessible_name === 'Heavy rain · Wind 25.1 mph',
     'Hourly wind above 25 mph must use the wind icon and explain it');
-assert(widget._weatherIconForCode(97) === 'weather-storm-symbolic',
-    'Heavy thunderstorm must use the storm icon');
-assert(widget._windDirectionForDegrees(0) === 'S' &&
-    widget._windDirectionForDegrees(22) === 'SSW' &&
-    widget._windDirectionForDegrees(225) === 'NE' &&
-    widget._windDirectionForDegrees(360) === 'S',
-    'Wind direction must point toward its travel direction');
-assert(!widget._isWindy(25, 'mph') && widget._isWindy(25.01, 'mph') &&
-    !widget._isWindy(40.2336, 'km/h') && widget._isWindy(40.234, 'km/h'),
-    'Wind threshold must be strictly above 25 mph in both units');
-assert(widget._weatherIconForCode(19, 'large', true, true) === 'weather-tornado-symbolic' &&
-    widget._weatherIconForCode(61, 'large', true, true) === 'weather-windy-symbolic',
-    'Tornado must take precedence over wind, and wind over other weather');
 const hourlyTarget = widget._forecastTargets[1];
 assert(hourlyTarget.actor.reactive && hourlyTarget.actor.visible, 'Hourly icon must have a hover target');
 assert(windowGroup.children.indexOf(hourlyTarget.actor) < windowGroup.children.indexOf(application) &&
@@ -197,21 +198,19 @@ hourlyTarget.actor.emit('notify::hover');
 assert(!widget._tooltip.visible, 'Tooltip must hide when the pointer leaves');
 hourlyTarget.actor.hover = true;
 hourlyTarget.actor.emit('notify::hover');
-widget._updateHourly(hours, 'mph');
+widget._updateHourly(hours);
 assert(widget._hourly.children.length === 6 && hourlyTarget.actor.destroyed && !widget._tooltip.visible &&
     widget._forecastTargets.length === 6, 'Refreshing must replace hover targets and hide stale tooltips');
 
 const days = Array.from({length: 6}, (_, i) => ({
-    date: `2026-01-${String(i + 1).padStart(2, '0')}`,
-    sunrise: '6:30 AM',
-    sunset: '6:45 PM',
-    high: i + 10,
-    low: i - 2,
-    conditions: i === 1 ? 'Slight rain' : 'Clear sky',
-    weatherCode: i === 1 ? 61 : 0,
-    windSpeedMax: i === 2 ? 41 : 40,
+    time: `Day ${String(i + 1).padStart(2, '0')}`,
+    high: `${i + 10}°`,
+    low: `${i - 2}°`,
+    tooltip: i === 1 ? 'Slight rain' : i === 2 ? 'Clear sky · Max wind 41 km/h' : 'Clear sky',
+    icon: i === 1 ? 'weather-showers' : i === 2 ? 'weather-windy' : 'weather-clear',
+    accessibleName: 'Forecast',
 }));
-widget._updateDaily(days, 'km/h');
+widget._updateDaily(days);
 assert(widget._daily.children.length === 6, 'Expected six daily forecast columns');
 const rainyDay = widget._daily.children[1];
 assert(rainyDay.children[0].text.includes('02'), 'Daily date label is incorrect');
@@ -222,9 +221,7 @@ assert(widget._daily.children[2].children[1].icon_name === 'weather-windy-symbol
     widget._forecastTargets[8].actor.accessible_name === 'Clear sky · Max wind 41 km/h',
     'Daily wind icon must use the daily maximum wind speed');
 widget._weatherIcon = new Actor();
-widget._currentWeatherCode = 19;
-widget._currentIsDay = false;
-widget._currentIsWindy = true;
+widget._currentIcon = 'weather-tornado';
 widget._setColorIcons(true);
 assert(widget._weatherIcon.icon_name === 'weather-tornado-large' &&
     widget._hourly.children[1].children[1].icon_name === 'weather-showers-small' &&
@@ -258,49 +255,52 @@ assert(widget._tooltip.text === 'Clear sky · Max wind 41 km/h',
 widget._setForecastMode('hourly');
 assert(!widget._tooltip.visible && !dailyTarget.actor.visible, 'Switching tabs must hide the daily tooltip');
 widget._setForecastMode('daily');
-widget._updateDaily(days, 'km/h');
+widget._updateDaily(days);
 assert(widget._daily.visible && widget._daily.children.length === 6 && dailyTarget.actor.destroyed &&
     widget._forecastTargets.length === 12, 'Refreshing must replace daily hover targets');
 widget._setForecastMode('hourly');
 assert(widget._hourly.visible && !widget._daily.visible && widget._hourlyTab.style_class.includes('selected'),
     'Hourly tab did not switch views');
 
+widget.path = '/extension';
+widget._enabled = true;
+widget._precipitationAlert = null;
+widget._location = new Actor();
+widget._temperature = new Actor();
+widget._conditions = new Actor();
+widget._status = new Actor();
+widget._stats = Object.fromEntries(['feelsLike', 'humidity', 'wind'].map(key =>
+    [key, {caption: new Actor(), value: new Actor()}]));
+widget._addForecastTarget(widget._weatherIcon, 'current', '', 'weather-clear');
 const notifications = [];
 widget._notifyAlert = (title, body) => notifications.push({title, body});
-const now = 100000;
-const forecast = (wet, values, start = now) => ({
-    isPrecipitating: wet,
-    periods: values.map((value, i) => ({
-        startTime: start + i * 900,
-        rain: value.includes('r'),
-        snow: value.includes('s'),
-    })),
-});
-widget._checkPrecipitationAlert('City', forecast(true, ['r', 'r', 'r', 'r', 'r']), now);
-assert(notifications.length === 0, 'Continuing rain must not cause an alert');
-widget._checkPrecipitationAlert('City', forecast(false, ['', '', '', '', 'r']), now);
-assert(notifications.length === 1 && notifications[0].title === 'Rain expected',
-    'Rain starting exactly one hour away must alert');
-widget._checkPrecipitationAlert('City', forecast(false, ['', '', '', 'r', 'r']), now);
-assert(notifications.length === 1, 'Forecast timing changes must not repeat an alert');
-widget._checkPrecipitationAlert('City', forecast(true, ['r', 'r', 'r', 'r', 'r']), now);
-widget._checkPrecipitationAlert('City', forecast(true, ['r', 'r', 'r', 'r', 'r']), now);
-assert(notifications.length === 1, 'Rain continuing after an alert must not alert again');
-widget._checkPrecipitationAlert('City', forecast(false, ['', 's', 's', '', '']), now);
-assert(notifications.length === 2 && notifications[1].title === 'Snow expected',
-    'Snow starting after precipitation stops must alert');
-widget._checkPrecipitationAlert('Another City', forecast(false, ['rs', 'rs', '', '', '']), now);
-assert(notifications.length === 3 && notifications[2].title === 'Rain and snow expected' &&
-    notifications[2].body.includes('Another City'), 'A new location must receive its own mixed precipitation alert');
-widget._checkPrecipitationAlert('Dry City', forecast(false, ['', '', '', '', 'r'], now + 1), now);
-assert(notifications.length === 3, 'Precipitation starting beyond one hour must not alert');
-widget._checkPrecipitationAlert('Wet City', forecast(true, ['r', '', 's', 's', '']), now);
-assert(notifications.length === 4 && notifications[3].title === 'Snow expected',
-    'A new precipitation episode after a forecast dry spell must alert');
-widget._checkPrecipitationAlert('Wet City', forecast(false, ['', 's', 's', '', '']), now);
-assert(notifications.length === 4, 'A dry spell before an already-alerted start must not repeat the alert');
-widget._checkPrecipitationAlert('Cancelled City', forecast(false, ['', 'r', 'r', '', '']), now);
-widget._checkPrecipitationAlert('Cancelled City', forecast(false, ['', '', '', '', '']), now);
-widget._checkPrecipitationAlert('Cancelled City', forecast(false, ['', 'r', 'r', '', '']), now);
-assert(notifications.length === 6, 'A cancelled and later reappearing forecast must alert again');
+const weatherView = {
+    location: 'City', temperature: '10°F', conditions: 'Slight rain', icon: 'weather-showers',
+    currentTooltip: 'Sunrise 6:30 AM\nSunset 6:45 PM', status: 'Updated',
+    feelsLike: {caption: 'FEELS LIKE', value: '9°'}, humidity: {caption: 'HUMIDITY', value: '50%'},
+    wind: {caption: 'WIND TO NE', value: '5 mph'}, hourly: hours, daily: days,
+    alertState: {location: 'City', sawDry: true, sawWet: false},
+    alert: {title: 'Rain expected', body: 'Rain may start soon.'},
+};
+widget._refresh();
+assert(processes[0].input === 'null', 'The backend must receive the current alert state');
+processes[0].complete(weatherView);
+assert(widget._temperature.text === '10°F' && widget._weatherIcon.icon_name === 'weather-showers-symbolic' &&
+    widget._stats.wind.caption.text === 'WIND TO NE' && notifications[0].title === 'Rain expected',
+    'A formatted backend view must be displayed and its alert delivered');
+widget._refresh();
+assert(JSON.parse(processes[1].input).sawDry, 'The next refresh must send the previous alert state');
+widget._process = null;
+processes[1].complete({...weatherView, temperature: 'outdated'});
+assert(widget._temperature.text === '10°F', 'A stale backend response must not update the widget');
+widget._refresh();
+let monitorCancelled = false;
+widget._settingsMonitor = {cancel: () => { monitorCancelled = true; }};
+widget.disable();
+assert(monitorCancelled && processes[2].killed && widget._forecastTargets.length === 0 &&
+    widget._widget === null && widget._precipitationAlert === null,
+    'Disabling must stop the backend and release forecast actors and state');
+processes[2].complete({...weatherView, temperature: 'after disable'});
+assert(widget._temperature.text === '10°F', 'A response after disable must not update the widget');
+
 print('Forecast widget checks passed');

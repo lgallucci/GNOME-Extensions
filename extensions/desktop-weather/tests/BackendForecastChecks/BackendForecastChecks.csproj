@@ -10,5 +10,6 @@
     <Compile Include="../../src/DesktopWeather.Backend/WeatherModels.cs" Link="WeatherModels.cs" />
     <Compile Include="../../src/DesktopWeather.Backend/WeatherService.cs" Link="WeatherService.cs" />
     <Compile Include="../../src/DesktopWeather.Backend/WeatherCodeDescription.cs" Link="WeatherCodeDescription.cs" />
+    <Compile Include="../../src/DesktopWeather.Backend/WeatherPresentation.cs" Link="WeatherPresentation.cs" />
   </ItemGroup>
 </Project>

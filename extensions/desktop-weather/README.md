@@ -2,7 +2,9 @@
 
 A weather widget for the GNOME desktop on Zorin OS. A small GNOME Shell
 extension displays the widget above the wallpaper and behind application
-windows; a C#/.NET process retrieves current weather from Open-Meteo. Configure
+windows; a short-lived C#/.NET process retrieves and formats the weather and
+decides whether to send a precipitation alert. The extension retains only the
+small alert state needed for the next update. Configure
 the city, temperature units, and weather icon style in the GNOME Extensions
 app's Desktop Weather preferences. Tabs switch between hourly and daily
 forecasts. Hover over a forecast icon to see its weather description. Clicks outside the
