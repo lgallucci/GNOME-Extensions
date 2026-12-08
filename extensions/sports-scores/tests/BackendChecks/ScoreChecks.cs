@@ -59,6 +59,16 @@ sealed class ScoreChecks
         var tournaments = formatter.GolfScores(golf);
         Assert(tournaments.Count == 1 && tournaments[0].Leaders[0].Thru == "Thru 3" &&
             tournaments[0].Leaders[0].Score == "-2", "Golf leaderboard formatting changed.");
+        var competitors = golf!["events"]![0]!["competitions"]![0]!["competitors"]!.AsArray();
+        for (var i = 2; i <= 12; i++)
+            competitors.Add(JsonSerializer.SerializeToNode(new
+            {
+                athlete = new { displayName = $"Player {i}" },
+                score = $"+{i}",
+            }));
+        var leaders = formatter.GolfScores(golf)[0].Leaders;
+        Assert(leaders.Count == 10 && leaders[0].Name == "Player" && leaders[9].Name == "Player 10" &&
+            leaders[9].Score == "+10", "Golf must show the first ten leaderboard entries in order.");
         var upcomingGolf = JsonNode.Parse("""
             {"events":[{"name":"Upcoming","competitions":[{"status":{"type":{"state":"pre"}}}]}]}
             """);

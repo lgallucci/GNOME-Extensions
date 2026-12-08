@@ -115,7 +115,7 @@ try {
         await Promise.race([allViews, deadline]);
         assert(views.NFL.preview && views.NFL.results[0].details.length > 1 &&
             views.MLB.results[0].atBat[0].startsWith('AB:') &&
-            views.PGA.results[0].leaders.length === 5,
+            views.PGA.results[0].leaders.length === 10,
         'The real backend must deliver formatted preview views for every league');
     } finally {
         if (GLib.MainContext.default().find_source_by_id(timeoutId))

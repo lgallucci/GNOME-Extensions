@@ -131,7 +131,7 @@ internal sealed class ScoreFormatter
             var competitors = Array(competition, "competitors") ??
                 throw new InvalidDataException("Tournament has invalid leaderboard.");
             var leaders = new List<LeaderView>();
-            foreach (var player in competitors.Take(5))
+            foreach (var player in competitors.Take(10))
             {
                 var playerName = Text(player, "athlete", "displayName");
                 if (string.IsNullOrEmpty(playerName))

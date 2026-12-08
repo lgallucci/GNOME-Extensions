@@ -22,6 +22,11 @@ class Actor {
         this.children.push(child);
         child.parent = this;
     }
+    insert_child_above(child, sibling) {
+        child.get_parent()?.remove_child(child);
+        this.children.splice(this.children.indexOf(sibling) + 1, 0, child);
+        child.parent = this;
+    }
     remove_child(child) {
         this.children.splice(this.children.indexOf(child), 1);
         child.parent = null;
@@ -29,10 +34,23 @@ class Actor {
     get_parent() { return this.parent ?? null; }
     get_children() { return [...this.children]; }
     get_preferred_height() {
-        const height = this.naturalHeight ?? (this.vertical ?
-            this.children.reduce((sum, child) => sum + child.get_preferred_height()[1], 0) :
-            Math.max(0, ...this.children.map(child => child.get_preferred_height()[1])));
+        let ancestor = this;
+        while (ancestor.parent)
+            ancestor = ancestor.parent;
+        if (ancestor !== main.layoutManager._backgroundGroup || this.visible === false)
+            return [0, 0];
+        const heights = this.children.map(child => child.get_preferred_height()[1]);
+        const spacing = this.style_class === 'sports-scores' ? 12 :
+            this.style_class === 'sports-scores-section' ? 4 : 0;
+        const padding = this.style_class === 'sports-scores' ? 12 :
+            this.style_class === 'sports-scores-section' ? 16 : 0;
+        const height = this.naturalHeight ?? (heights.length ?
+            (this.vertical ? heights.reduce((sum, value) => sum + value, 0) +
+                spacing * (heights.length - 1) : Math.max(...heights)) + padding : 10);
         return [height, height];
+    }
+    get_theme_node() {
+        return {get_padding: () => 5, get_border_width: () => 1};
     }
     hide() { this.visible = false; }
     destroy() {
@@ -98,7 +116,7 @@ const Widget = new Function(
     {ActorAlign: {CENTER: 0}, EVENT_PROPAGATE: false, EVENT_STOP: true},
     {BytesIcon: {new: bytes => ({bytes})}}, {source_remove: () => {}},
     {BoxLayout: Actor, Label: Actor, Icon: Actor, Bin: Actor, DrawingArea: Actor, Widget: Actor,
-        Side: {LEFT: 1}},
+        Side: {TOP: 0, LEFT: 1, BOTTOM: 2}},
     class {
         getSettings() { return settings; }
         openPreferences() { this.preferencesOpened = true; }
@@ -162,10 +180,14 @@ assert(widget._sections.MLB.children[0].text === 'MLB - PREVIEW' &&
     widget._sections.MLB.children[1].children.at(-1).text === 'Last play',
     'Formatted preview and live MLB data must render');
 widget._showBackendView({league: 'PGA', error: false, preview: false, results: [{
-    name: 'Tournament', status: 'Round 1', leaders: [{name: 'Player', score: '-1', thru: 'Thru 3'}],
+    name: 'Tournament', status: 'Round 1',
+    leaders: Array.from({length: 10}, (_, index) =>
+        ({name: `Player ${index + 1}`, score: '-1', thru: 'Thru 3'})),
 }]});
-assert(widget._sections.PGA.children[1].children[2].children[1].text === 'Thru 3',
-    'Leaderboard labels must be rendered as formatted by the backend');
+assert(widget._sections.PGA.children[1].children.length === 12 &&
+    widget._sections.PGA.children[1].children[2].children[1].text === 'Thru 3' &&
+    widget._sections.PGA.children[1].children[11].children[0].text === 'Player 10',
+    'All ten leaderboard entries and their labels must be rendered as formatted by the backend');
 let invalid = false;
 try {
     widget._showBackendView({league: 'NFL', results: [{}], error: false, preview: false});
@@ -174,10 +196,40 @@ try {
 }
 assert(invalid, 'Malformed backend data must be rejected');
 
-widget._availableHeight = 180;
-widget._sectionItems.NFL[1].naturalHeight = 200;
+widget._showBackendView({league: 'MLB', results: [], error: false, preview: false});
+widget._showBackendView({league: 'NFL', results: Array(5).fill(game), error: false, preview: false});
+for (const card of widget._sectionItems.NFL.slice(1))
+    card.naturalHeight = 90;
+widget._sectionItems.PGA[1].naturalHeight = 100;
+widget._availableHeight = Infinity;
 widget._layout();
-assert(!widget._widget.vertical, 'Sports sections should flow into columns when too tall');
+const stackedHeight = widget._widget.get_preferred_height(-1)[1];
+widget._availableHeight = stackedHeight;
+widget._layout();
+assert(widget._widget.vertical, 'A layout that fits exactly should remain stacked');
+widget._availableHeight = stackedHeight - 1;
+widget._layout();
+assert(!widget._widget.vertical, 'Styled padding and spacing must count toward overflow');
+
+widget._availableHeight = 250;
+widget._layout();
+const columns = widget._widget.get_children();
+assert(!widget._widget.vertical && columns.length === 4 &&
+    columns.map(section => section.children[0].text).join(',') === 'NFL,NFL,NFL,PGA' &&
+    columns.slice(0, 3).map(section => section.children.length).join(',') === '3,3,2' &&
+    widget._widget.get_preferred_height(-1)[1] <= widget._availableHeight,
+    'Oversized sports must split between cards with repeated headings and fit within the work area');
+widget._sectionItems.NFL[1].naturalHeight = 300;
+widget._layout();
+assert(widget._widget.children[0].children.length === 2 &&
+    widget._widget.children[0].children[1] === widget._sectionItems.NFL[1],
+    'A card taller than the work area must remain intact without an empty column');
+widget._sectionItems.NFL[1].naturalHeight = 90;
+widget._availableHeight = Infinity;
+widget._layout();
+assert(widget._widget.vertical && widget._widget.children.length === 2 &&
+    widget._sections.NFL.children.length === 6,
+    'Increasing the available height must restore the original stacked sections');
 settings.set_strv('teams', ['Green Bay Packers']);
 assert(widget.stopped === 1 && widget.started === 2 && !widget._sections.MLB.visible,
     'Changing teams must restart the backend and clear deselected views');

@@ -47,12 +47,12 @@ export default class SportsScoresExtension extends Extension {
             return Clutter.EVENT_STOP;
         });
         this._sections = {};
+        Main.layoutManager._backgroundGroup.add_child(this._widget);
         for (const name of Object.keys(LEAGUES)) {
             this._sectionItems[name] = [];
             this._sectionVisible[name] = false;
             this._render(name, null);
         }
-        Main.layoutManager._backgroundGroup.add_child(this._widget);
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed',
             () => this._position());
         this._workareasChangedId = global.display.connect('workareas-changed',
@@ -575,52 +575,57 @@ export default class SportsScoresExtension extends Extension {
         this._sections = {};
         const visibleNames = Object.keys(this._sectionVisible)
             .filter(name => this._sectionVisible[name]);
-        const sectionHeight = items => 16 + items.reduce((height, item, index) =>
-            height + item.get_preferred_height(224)[1] + (index > 0 ? 4 : 0), 0);
-        const stackedHeight = visibleNames.reduce((height, name, index) =>
-            height + sectionHeight(this._sectionItems[name]) + (index > 0 ? 12 : 0), 10);
-        const expandRight = stackedHeight > this._availableHeight;
-        this._widget.vertical = !expandRight;
+        this._widget.vertical = true;
         this._widget.visible = visibleNames.length > 0;
-        const maxSectionHeight = this._availableHeight - 10;
 
         for (const name of visibleNames) {
-            const items = this._sectionItems[name];
-            const groups = [];
-            if (!expandRight || sectionHeight(items) <= maxSectionHeight) {
-                groups.push(items);
-            } else {
-                const [header, ...content] = items;
-                let group = [header];
-                let height = 16 + header.get_preferred_height(224)[1];
+            const section = new St.BoxLayout({
+                style_class: 'sports-scores-section',
+                vertical: true,
+                visible: true,
+            });
+            this._widget.add_child(section);
+            for (const item of this._sectionItems[name])
+                section.add_child(item);
+            this._layoutSections.push(section);
+            this._sections[name] = section;
+        }
+
+        if (visibleNames.length && this._widget.get_preferred_height(-1)[1] > this._availableHeight) {
+            this._widget.vertical = false;
+            const theme = this._widget.get_theme_node();
+            const maxSectionHeight = this._availableHeight -
+                theme.get_padding(St.Side.TOP) - theme.get_padding(St.Side.BOTTOM) -
+                theme.get_border_width(St.Side.TOP) - theme.get_border_width(St.Side.BOTTOM);
+
+            for (const name of visibleNames) {
+                let section = this._sections[name];
+                if (section.get_preferred_height(-1)[1] <= maxSectionHeight)
+                    continue;
+
+                const [header, ...content] = this._sectionItems[name];
+                for (const item of content)
+                    section.remove_child(item);
                 for (const item of content) {
-                    const itemHeight = item.get_preferred_height(224)[1] + 4;
-                    if (group.length > 1 && height + itemHeight > maxSectionHeight) {
-                        groups.push(group);
-                        group = [new St.Label({
+                    section.add_child(item);
+                    if (section.get_children().length > 2 &&
+                        section.get_preferred_height(-1)[1] > maxSectionHeight) {
+                        section.remove_child(item);
+                        const next = new St.BoxLayout({
+                            style_class: 'sports-scores-section',
+                            vertical: true,
+                            visible: true,
+                        });
+                        this._widget.insert_child_above(next, section);
+                        this._layoutSections.push(next);
+                        next.add_child(new St.Label({
                             style_class: 'sports-scores-league',
                             text: header.text,
-                        })];
-                        height = 16 + group[0].get_preferred_height(224)[1];
+                        }));
+                        next.add_child(item);
+                        section = next;
                     }
-                    group.push(item);
-                    height += itemHeight;
                 }
-                groups.push(group);
-            }
-
-            for (const group of groups) {
-                const section = new St.BoxLayout({
-                    style_class: 'sports-scores-section',
-                    vertical: true,
-                    visible: true,
-                });
-                for (const item of group)
-                    section.add_child(item);
-                this._widget.add_child(section);
-                this._layoutSections.push(section);
-                if (!this._sections[name])
-                    this._sections[name] = section;
             }
         }
         for (const name of Object.keys(this._sectionVisible)) {
