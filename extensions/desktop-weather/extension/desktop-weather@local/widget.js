@@ -153,6 +153,8 @@ export default class DesktopWeatherExtension extends Extension {
             global.window_group.add_child(actor);
         this._restackedId = global.display.connect('restacked', () => this._restackControls());
         this._windowMappedId = global.window_manager.connect_after('map', () => this._restackControls());
+        this._displaySignalIds = ['in-fullscreen-changed', 'window-entered-monitor', 'window-left-monitor']
+            .map(name => global.display.connect(name, () => this._refreshControls()));
         this._restackControls();
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => this._position());
         this._workareasChangedId = global.display.connect('workareas-changed', () => this._position());
@@ -166,6 +168,14 @@ export default class DesktopWeatherExtension extends Extension {
             this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
+    }
+
+    // Controls can stop receiving input after a fullscreen window moves between monitors.
+    _refreshControls() {
+        this._restackControls();
+        this._position();
+        for (const actor of [this._hourlyTab, this._dailyTab])
+            actor.reactive = true;
     }
 
     _restackControls() {
@@ -521,6 +531,8 @@ export default class DesktopWeatherExtension extends Extension {
         Main.layoutManager.disconnect(this._monitorsChangedId);
         global.display.disconnect(this._workareasChangedId);
         global.display.disconnect(this._restackedId);
+        for (const id of this._displaySignalIds)
+            global.display.disconnect(id);
         global.window_manager.disconnect(this._windowMappedId);
         this._widget.disconnect(this._allocationChangedId);
         for (const target of this._forecastTargets)
