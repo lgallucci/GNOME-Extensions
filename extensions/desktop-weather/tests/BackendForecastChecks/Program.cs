@@ -24,6 +24,7 @@ await CheckForecastAsync(
     ["05:00", "06:00", "07:00", "08:00", "09:00", "10:00"]);
 await CheckIncompleteForecastAsync();
 await CheckIncompleteDailyForecastAsync();
+await CheckIncompleteSnowfallAsync();
 await CheckIncompleteWindAsync();
 await CheckIncompleteCurrentWindDirectionAsync();
 await CheckIncompleteSunriseSunsetAsync();
@@ -50,7 +51,7 @@ static async Task CheckForecastAsync(
     Assert(view.Temperature == "10°F" && view.FeelsLike.Value == "9°" &&
         view.Humidity.Value == "50%" && view.Wind.Caption == "WIND TO NE" &&
         view.Wind.Value == "5 mph" && view.Icon == "weather-showers" &&
-        view.CurrentTooltip == "Sunrise 6:30 AM\nSunset 6:45 PM",
+        view.CurrentTooltip == "Sunrise 6:30 AM\nSunset 6:45 PM\nSnowfall today 0.5 in",
         "Current conditions were not formatted for display");
     Assert(view.Hourly[1].Icon == "weather-showers" && view.Hourly[1].Temperature == "11°" &&
         view.Hourly[3].Icon == "weather-windy" && view.Hourly[3].Tooltip.Contains("Wind 26 mph"),
@@ -95,6 +96,17 @@ static async Task CheckForecastAsync(
         "Daily forecast values were not mapped");
     Assert(result.Daily[0].Sunrise == "6:30 AM" && result.Daily[0].Sunset == "6:45 PM",
         "Daily sunrise and sunset were not mapped");
+    Assert(result.SnowfallToday == 0.5 &&
+        view.Daily[0].Tooltip.Contains(firstForecastIsToday ? "Snowfall 0.5 in" : "Snowfall 1 in"),
+        "Expected snowfall totals were not mapped to current and daily tooltips");
+    var noSnow = presentation.Create(result with
+    {
+        SnowfallToday = 0,
+        Daily = result.Daily.Select(day => day with {Snowfall = 0}).ToArray(),
+    }, null, now);
+    Assert(noSnow.CurrentTooltip == "Sunrise 6:30 AM\nSunset 6:45 PM" &&
+        noSnow.Daily.All(day => !day.Tooltip.Contains("Snowfall")),
+        "Zero snowfall must be omitted from current and daily tooltips");
     var firstWindSpeed = firstForecastIsToday ? 21 : 22;
     Assert(result.Daily.Select(day => day.WindSpeedMax).SequenceEqual(
         Enumerable.Range(0, 6).Select(i => (double)(firstWindSpeed + i))),
@@ -107,12 +119,13 @@ static async Task CheckForecastAsync(
         handler.ForecastUri.Query.Contains("hourly=temperature_2m,weather_code,is_day,wind_speed_10m") &&
         handler.ForecastUri.Query.Contains("minutely_15=rain,showers,snowfall") &&
         handler.ForecastUri.Query.Contains(
-            "daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset") &&
+            "daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset,snowfall_sum") &&
         handler.ForecastUri.Query.Contains("forecast_days=8") &&
         handler.ForecastUri.Query.Contains("timezone=auto") &&
         handler.ForecastUri.Query.Contains("timeformat=unixtime") &&
         handler.ForecastUri.Query.Contains("temperature_unit=fahrenheit") &&
-        handler.ForecastUri.Query.Contains("wind_speed_unit=mph"), "Forecast request parameters are incorrect");
+        handler.ForecastUri.Query.Contains("wind_speed_unit=mph") &&
+        handler.ForecastUri.Query.Contains("snowfall_unit=inch"), "Forecast request parameters are incorrect");
 }
 
 static void CheckAlerts(WeatherPresentation presentation, WidgetWeather weather, DateTimeOffset now)
@@ -271,6 +284,22 @@ static async Task CheckIncompleteDailyForecastAsync()
     }
 }
 
+static async Task CheckIncompleteSnowfallAsync()
+{
+    var now = new DateTimeOffset(2026, 1, 1, 12, 30, 0, TimeSpan.Zero);
+    using var http = new HttpClient(new ForecastHandler(
+        CreateResponse("UTC", now.AddMinutes(-90), incompleteSnowfall: true)));
+    var client = new OpenMeteoClient(http, new FixedClock(now));
+    try
+    {
+        await client.GetForecastAsync(new GeocodedLocation("Test", 0, 0, null, null), "celsius");
+        throw new Exception("Incomplete snowfall data was accepted");
+    }
+    catch (InvalidDataException ex) when (ex.Message.Contains("snowfall"))
+    {
+    }
+}
+
 static async Task CheckIncompleteSunriseSunsetAsync()
 {
     var now = new DateTimeOffset(2026, 1, 1, 12, 30, 0, TimeSpan.Zero);
@@ -292,7 +321,8 @@ static string CreateResponse(
     bool incompleteHourlyWind = false, bool incompleteDailyWind = false, bool incompleteSunrise = false,
     bool incompleteCurrentWindDirection = false, DateTimeOffset? now = null,
     bool incompletePrecipitation = false, bool incompleteCurrentPrecipitation = false,
-    bool precipitationGap = false, string? currentPrecipitation = null, bool previousCurrentInterval = false)
+    bool precipitationGap = false, string? currentPrecipitation = null, bool previousCurrentInterval = false,
+    bool incompleteSnowfall = false)
 {
     var times = Enumerable.Range(0, 6).Select(i => firstHour.AddHours(i).ToUnixTimeSeconds()).ToArray();
     var currentTime = (now ?? firstHour.AddMinutes(90)).ToUnixTimeSeconds() / 900 * 900;
@@ -358,6 +388,9 @@ static string CreateResponse(
             sunset = Enumerable.Range(0, 8)
                 .Select(i => (long?)(firstDay.AddDays(i).AddHours(18.75).ToUnixTimeSeconds()))
                 .ToArray(),
+            snowfall_sum = incompleteSnowfall
+                ? new double?[] {0, 0.5, null, 1.5, 2, 2.5, 3, 3.5}
+                : Enumerable.Range(0, 8).Select(i => (double?)(i * 0.5)).ToArray(),
         },
     });
 }

@@ -42,9 +42,10 @@ internal sealed class OpenMeteoClient
             + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day,rain,showers,snowfall"
             + "&hourly=temperature_2m,weather_code,is_day,wind_speed_10m"
             + "&minutely_15=rain,showers,snowfall"
-            + "&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset"
+            + "&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset,snowfall_sum"
             + "&timezone=auto&timeformat=unixtime&past_days=1&forecast_days=8"
-            + $"&temperature_unit={unit}&wind_speed_unit={(unit == "fahrenheit" ? "mph" : "kmh")}";
+            + $"&temperature_unit={unit}&wind_speed_unit={(unit == "fahrenheit" ? "mph" : "kmh")}"
+            + $"&snowfall_unit={(unit == "fahrenheit" ? "inch" : "cm")}";
         var response = await _httpClient.GetFromJsonAsync<ForecastResponse>(weatherUrl, JsonOptions);
         var current = response?.Current
             ?? throw new InvalidDataException("Weather response is missing current conditions.");
@@ -67,6 +68,7 @@ internal sealed class OpenMeteoClient
         var timezone = GetTimezone(response!);
         var (sunrise, sunset) = SelectSunriseAndSunset(response!, now, timezone);
         return new WeatherForecast(conditions, sunrise, sunset,
+            SelectTodaySnowfall(response!, now, timezone),
             SelectHourlyForecast(response!, now, timezone), SelectDailyForecast(response!, now, timezone),
             SelectPrecipitationForecast(response!, now));
     }
@@ -175,9 +177,11 @@ internal sealed class OpenMeteoClient
             ?? throw new InvalidDataException("Weather response is missing daily forecast.");
         if (daily.Time is null || daily.High is null || daily.Low is null || daily.WeatherCode is null ||
             daily.WindSpeedMax is null || daily.Sunrise is null || daily.Sunset is null ||
+            daily.SnowfallSum is null ||
             daily.Time.Length != daily.High.Length || daily.Time.Length != daily.Low.Length ||
             daily.Time.Length != daily.WeatherCode.Length || daily.Time.Length != daily.WindSpeedMax.Length ||
             daily.Time.Length != daily.Sunrise.Length || daily.Time.Length != daily.Sunset.Length ||
+            daily.Time.Length != daily.SnowfallSum.Length ||
             response.UtcOffsetSeconds is null ||
             Math.Abs((long)response.UtcOffsetSeconds.Value) > 86400)
             throw new InvalidDataException("Daily forecast is missing required measurements.");
@@ -198,7 +202,8 @@ internal sealed class OpenMeteoClient
         {
             if (dates[index] != firstForecastDate.AddDays(index - startIndex) ||
                 daily.High[index] is null || daily.Low[index] is null || daily.WeatherCode[index] is null ||
-                daily.WindSpeedMax[index] is null || daily.Sunrise[index] is not long sunrise ||
+                daily.WindSpeedMax[index] is null || !ValidPrecipitation(daily.SnowfallSum[index]) ||
+                daily.Sunrise[index] is not long sunrise ||
                 daily.Sunset[index] is not long sunset)
                 throw new InvalidDataException("Daily forecast is missing required measurements.");
             result.Add(new DailyConditions(
@@ -206,9 +211,30 @@ internal sealed class OpenMeteoClient
                 FormatLocalTime(sunrise, dates[index], timezone),
                 FormatLocalTime(sunset, dates[index], timezone),
                 daily.High[index]!.Value, daily.Low[index]!.Value, daily.WeatherCode[index]!.Value,
-                daily.WindSpeedMax[index]!.Value));
+                daily.WindSpeedMax[index]!.Value, daily.SnowfallSum[index]!.Value));
         }
         return result;
+    }
+
+    private static double SelectTodaySnowfall(ForecastResponse response, DateTimeOffset now, TimeZoneInfo timezone)
+    {
+        var daily = response.Daily
+            ?? throw new InvalidDataException("Weather response is missing daily forecast.");
+        if (daily.Time is null || daily.SnowfallSum is null ||
+            daily.Time.Length != daily.SnowfallSum.Length || response.UtcOffsetSeconds is null ||
+            Math.Abs((long)response.UtcOffsetSeconds.Value) > 86400 ||
+            daily.SnowfallSum.Any(value => !ValidPrecipitation(value)))
+            throw new InvalidDataException("Daily forecast is missing required snowfall measurements.");
+
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, timezone).DateTime);
+        for (var index = 0; index < daily.Time.Length; index++)
+        {
+            var date = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(daily.Time[index])
+                .AddSeconds(response.UtcOffsetSeconds.Value).UtcDateTime);
+            if (date == today)
+                return daily.SnowfallSum[index]!.Value;
+        }
+        throw new InvalidDataException("Daily forecast does not include today's snowfall.");
     }
 
     private static (string Sunrise, string Sunset) SelectSunriseAndSunset(
@@ -286,7 +312,8 @@ internal sealed class OpenMeteoClient
         [property: JsonPropertyName("weather_code")] int?[]? WeatherCode,
         [property: JsonPropertyName("wind_speed_10m_max")] double?[]? WindSpeedMax,
         [property: JsonPropertyName("sunrise")] long?[]? Sunrise,
-        [property: JsonPropertyName("sunset")] long?[]? Sunset);
+        [property: JsonPropertyName("sunset")] long?[]? Sunset,
+        [property: JsonPropertyName("snowfall_sum")] double?[]? SnowfallSum);
 
     private sealed record CurrentWeatherResponse(
         long? Time,

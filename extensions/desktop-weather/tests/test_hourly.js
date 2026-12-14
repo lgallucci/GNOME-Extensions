@@ -116,6 +116,7 @@ widget._hourly = new Actor();
 widget._daily = new Actor();
 widget._hourlyTab = new Actor();
 widget._dailyTab = new Actor();
+widget._displaySignalIds = [];
 widget._forecastTargets = [];
 widget._tooltip = new Actor({visible: false});
 widget._forecastMode = 'hourly';
@@ -212,7 +213,8 @@ const days = Array.from({length: 6}, (_, i) => ({
     time: `Day ${String(i + 1).padStart(2, '0')}`,
     high: `${i + 10}°`,
     low: `${i - 2}°`,
-    tooltip: i === 1 ? 'Slight rain' : i === 2 ? 'Clear sky · Max wind 41 km/h' : 'Clear sky',
+    tooltip: i === 1 ? 'Slight rain · Snowfall 0.5 in' :
+        i === 2 ? 'Clear sky · Snowfall 1 in · Max wind 41 km/h' : 'Clear sky',
     icon: i === 1 ? 'weather-showers' : i === 2 ? 'weather-windy' : 'weather-clear',
     accessibleName: 'Forecast',
 }));
@@ -224,7 +226,7 @@ assert(rainyDay.children[1].icon_name === 'weather-showers-symbolic', 'Daily ico
 assert(rainyDay.children[2].text === '11°' && rainyDay.children[3].text === '-1°',
     'Daily high and low are incorrect');
 assert(widget._daily.children[2].children[1].icon_name === 'weather-windy-symbolic' &&
-    widget._forecastTargets[8].actor.accessible_name === 'Clear sky · Max wind 41 km/h',
+    widget._forecastTargets[8].actor.accessible_name === 'Clear sky · Snowfall 1 in · Max wind 41 km/h',
     'Daily wind icon must use the daily maximum wind speed');
 widget._weatherIcon = new Actor();
 widget._currentIcon = 'weather-tornado';
@@ -251,13 +253,13 @@ assert(dailyTarget.actor.visible && widget._forecastTargets.filter(target => tar
 Object.assign(dailyTarget.actor, {x: 10, y: 5, width: 20, height: 20, hover: true});
 dailyTarget.actor.emit('notify::hover');
 assert(widget._tooltip.visible &&
-    widget._tooltip.text === 'Slight rain' && widget._tooltip.y === 29,
+    widget._tooltip.text === 'Slight rain · Snowfall 0.5 in' && widget._tooltip.y === 29,
     'Daily tooltip must show its forecast below an icon near the top edge');
 const windyTarget = widget._forecastTargets[8];
 windyTarget.actor.hover = true;
 windyTarget.actor.emit('notify::hover');
-assert(widget._tooltip.text === 'Clear sky · Max wind 41 km/h',
-    'Windy daily tooltip must retain maximum wind without sunrise or sunset');
+assert(widget._tooltip.text === 'Clear sky · Snowfall 1 in · Max wind 41 km/h',
+    'Windy daily tooltip must retain snowfall and maximum wind without sunrise or sunset');
 widget._setForecastMode('hourly');
 assert(!widget._tooltip.visible && !dailyTarget.actor.visible, 'Switching tabs must hide the daily tooltip');
 widget._setForecastMode('daily');
@@ -282,7 +284,7 @@ const notifications = [];
 widget._notifyAlert = (title, body) => notifications.push({title, body});
 const weatherView = {
     location: 'City', temperature: '10°F', conditions: 'Slight rain', icon: 'weather-showers',
-    currentTooltip: 'Sunrise 6:30 AM\nSunset 6:45 PM', status: 'Updated',
+    currentTooltip: 'Sunrise 6:30 AM\nSunset 6:45 PM\nSnowfall today 0.5 in', status: 'Updated',
     feelsLike: {caption: 'FEELS LIKE', value: '9°'}, humidity: {caption: 'HUMIDITY', value: '50%'},
     wind: {caption: 'WIND TO NE', value: '5 mph'}, hourly: hours, daily: days,
     alertState: {location: 'City', sawDry: true, sawWet: false},
@@ -294,6 +296,11 @@ processes[0].complete(weatherView);
 assert(widget._temperature.text === '10°F' && widget._weatherIcon.icon_name === 'weather-showers-symbolic' &&
     widget._stats.wind.caption.text === 'WIND TO NE' && notifications[0].title === 'Rain expected',
     'A formatted backend view must be displayed and its alert delivered');
+const currentTarget = widget._forecastTargets.find(target => target.mode === 'current');
+currentTarget.actor.hover = true;
+currentTarget.actor.emit('notify::hover');
+assert(widget._tooltip.visible && widget._tooltip.text === weatherView.currentTooltip,
+    'Current-weather tooltip must show today expected snowfall');
 widget._refresh();
 assert(JSON.parse(processes[1].input).sawDry, 'The next refresh must send the previous alert state');
 widget._process = null;

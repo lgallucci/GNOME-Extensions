@@ -33,8 +33,11 @@ internal sealed class WeatherPresentation
         var daily = weather.Daily.Select(day =>
         {
             var windy = IsWindy(day.WindSpeedMax, weather.WindUnit);
-            var tooltip = windy ? $"{day.Conditions} · Max wind {day.WindSpeedMax.ToString(CultureInfo.InvariantCulture)} {weather.WindUnit}"
-                : day.Conditions;
+            var tooltip = day.Conditions;
+            if (day.Snowfall > 0)
+                tooltip += $" · Snowfall {FormatSnowfall(day.Snowfall)} {weather.SnowfallUnit}";
+            if (windy)
+                tooltip += $" · Max wind {day.WindSpeedMax.ToString(CultureInfo.InvariantCulture)} {weather.WindUnit}";
             var high = Round(day.High);
             var low = Round(day.Low);
             var date = DateOnly.ParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -43,8 +46,11 @@ internal sealed class WeatherPresentation
                 Icon(day.WeatherCode, true, windy));
         }).ToArray();
         var (state, alert) = CheckAlert(weather.Location, weather.Precipitation, previous, now.ToUnixTimeSeconds());
+        var currentTooltip = $"Sunrise {weather.Sunrise}\nSunset {weather.Sunset}";
+        if (weather.SnowfallToday > 0)
+            currentTooltip += $"\nSnowfall today {FormatSnowfall(weather.SnowfallToday)} {weather.SnowfallUnit}";
         return new WeatherView(weather.Location, $"{Round(weather.Temperature)}°{weather.TemperatureUnit}",
-            weather.Conditions, currentIcon, $"Sunrise {weather.Sunrise}\nSunset {weather.Sunset}",
+            weather.Conditions, currentIcon, currentTooltip,
             new WeatherStat("FEELS LIKE", $"{Round(weather.FeelsLike)}°"),
             new WeatherStat("HUMIDITY", $"{weather.Humidity}%"),
             new WeatherStat($"WIND TO {WindDirection(weather.WindDirection)}", $"{displayedWind} {weather.WindUnit}"),
@@ -53,6 +59,7 @@ internal sealed class WeatherPresentation
     }
 
     private static double Round(double value) => Math.Floor(value + 0.5);
+    private static string FormatSnowfall(double value) => value.ToString("0.#", CultureInfo.CurrentCulture);
     private static bool IsWindy(double speed, string unit) => speed > (unit == "mph" ? 25 : 25 * 1.609344);
 
     private static string WindDirection(int degrees)

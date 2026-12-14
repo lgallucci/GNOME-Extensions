@@ -9,6 +9,8 @@ the city, temperature units, and weather icon style in the GNOME Extensions
 app's Desktop Weather preferences. Tabs switch between hourly and daily
 forecasts. Hover over a forecast icon to see its weather description. Clicks outside the
 controls and forecast icons pass through to the desktop.
+Daily forecast tooltips include expected snowfall totals; the current-weather
+tooltip shows today's expected snowfall total.
 Application windows cover the widget and its controls.
 Control stacking relies on GNOME Shell internals and Zorin desktop icons'
 private window metadata; other desktop configurations may behave differently.
