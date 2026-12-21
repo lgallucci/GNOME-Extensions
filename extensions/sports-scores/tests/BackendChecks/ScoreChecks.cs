@@ -73,6 +73,48 @@ sealed class ScoreChecks
             {"events":[{"name":"Upcoming","competitions":[{"status":{"type":{"state":"pre"}}}]}]}
             """);
         Assert(formatter.GolfScores(upcomingGolf).Count == 0, "Upcoming golf events must stay hidden.");
+        var oldGolf = JsonNode.Parse(JsonSerializer.Serialize(new
+        {
+            events = new[]
+            {
+                new
+                {
+                    name = "Old Tournament",
+                    endDate = now.AddDays(-2).AddTicks(-1),
+                    competitions = new[]
+                    {
+                        new
+                        {
+                            status = new { type = new { state = "post", shortDetail = "Final" } },
+                            competitors = new[] { new { athlete = new { displayName = "Player" }, score = "-2" } },
+                        },
+                    },
+                },
+            },
+        }));
+        Assert(formatter.GolfScores(oldGolf).Count == 0,
+            "Completed golf events must disappear after two days.");
+        var recentGolf = JsonNode.Parse(JsonSerializer.Serialize(new
+        {
+            events = new[]
+            {
+                new
+                {
+                    name = "Recent Tournament",
+                    endDate = now.AddDays(-2),
+                    competitions = new[]
+                    {
+                        new
+                        {
+                            status = new { type = new { state = "post", shortDetail = "Final" } },
+                            competitors = new[] { new { athlete = new { displayName = "Player" }, score = "-2" } },
+                        },
+                    },
+                },
+            },
+        }));
+        Assert(formatter.GolfScores(recentGolf).Count == 1,
+            "Completed golf events must remain visible for two days after they end.");
 
         var mlb = JsonNode.Parse("""
             {"dates":[{"games":[{"gamePk":77,"status":{"abstractGameState":"Live"},
@@ -116,6 +158,26 @@ sealed class ScoreChecks
             nfl = ReadViews(captured).Single(view => view!["league"]!.ToString() == "NFL")!;
             Assert(nfl["error"]!.GetValue<bool>() && nfl["results"]!.AsArray().Count == 2,
                 "A failed scoreboard must retain the previous display view.");
+        }
+        finally { Console.SetOut(oldOutput); }
+
+        var pgaClock = new MutableClock(now);
+        var pgaHandler = new PgaHandler(now);
+        using var pgaClient = new HttpClient(pgaHandler);
+        var pgaController = new SportsController(pgaClient, new SportsCommand([], []),
+            new ScoreFormatter(pgaClock));
+        using var pgaOutput = new StringWriter();
+        try
+        {
+            Console.SetOut(pgaOutput);
+            await pgaController.RefreshAsync(true, CancellationToken.None);
+            pgaClock.Now = now.AddDays(2).AddTicks(1);
+            pgaHandler.Fail = true;
+            pgaOutput.GetStringBuilder().Clear();
+            await pgaController.RefreshAsync(true, CancellationToken.None);
+            var pga = ReadViews(pgaOutput).Single(view => view!["league"]!.ToString() == "PGA")!;
+            Assert(pga["error"]!.GetValue<bool>() && pga["results"]!.AsArray().Count == 0,
+                "An expired PGA leaderboard must not remain visible after a failed update.");
         }
         finally { Console.SetOut(oldOutput); }
 
@@ -190,6 +252,49 @@ sealed class ScoreChecks
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class PgaHandler(DateTimeOffset now) : HttpMessageHandler
+    {
+        public bool Fail { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Fail)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            var json = JsonSerializer.Serialize(new
+            {
+                events = new[]
+                {
+                    new
+                    {
+                        name = "Tournament",
+                        endDate = now,
+                        competitions = new[]
+                        {
+                            new
+                            {
+                                status = new { type = new { state = "post", shortDetail = "Final" } },
+                                competitors = new[]
+                                {
+                                    new { athlete = new { displayName = "Player" }, score = "-2" },
+                                },
+                            },
+                        },
+                    },
+                },
+            });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
     }
 
     private sealed class SportsHandler(DateTimeOffset now) : HttpMessageHandler

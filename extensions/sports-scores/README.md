@@ -27,7 +27,8 @@ Finished games are shown only for today and yesterday in the local time zone;
 upcoming games are shown within three weeks. A team's game in progress replaces
 its schedule results. Live games appear first within each sport. Sports with nothing to show are
 hidden until data appears. PGA tournaments are hidden until they start and have leaderboard
-scores. Loading and update errors remain visible; if an update fails, any last
+scores, and their results are removed two days after the event ends. Loading
+and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.
 Details are logged to `journalctl --user -b /usr/bin/gnome-shell`.
 Team logos are loaded from ESPN when available; a placeholder is shown if a

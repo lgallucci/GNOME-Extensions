@@ -95,6 +95,9 @@ internal sealed class SportsController
                 object? prior = _results.GetValueOrDefault(name);
                 if (prior is List<GameView> previous)
                     prior = previous.Where(game => game.State != "post" || _formatter.RecentFinal(game.Date)).ToList();
+                if (prior is List<TournamentView> tournaments)
+                    prior = tournaments.Where(tournament =>
+                        tournament.EndDate is null || _formatter.RecentTournament(tournament.EndDate.Value)).ToList();
                 Console.WriteLine(JsonSerializer.Serialize(new LeagueView(name, prior, true), _json));
             }
         }));

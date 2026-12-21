@@ -64,6 +64,9 @@ internal sealed class ScoreFormatter
         return time >= today.AddDays(-1) && time < today.AddDays(1);
     }
 
+    public bool RecentTournament(DateTimeOffset endDate) =>
+        _clock.GetUtcNow() - endDate <= TimeSpan.FromDays(2);
+
     private bool WithinWindow(string? date) =>
         Date(date, "Upcoming game has an invalid date.") - _clock.GetUtcNow() <= TimeSpan.FromDays(21);
 
@@ -128,6 +131,11 @@ internal sealed class ScoreFormatter
             var state = State(evt, competition);
             if (state == "pre")
                 continue;
+            var endDate = state == "post"
+                ? Date(Text(evt, "endDate"), "Finished tournament has an invalid end date.")
+                : (DateTimeOffset?)null;
+            if (endDate is not null && !RecentTournament(endDate.Value))
+                continue;
             var competitors = Array(competition, "competitors") ??
                 throw new InvalidDataException("Tournament has invalid leaderboard.");
             var leaders = new List<LeaderView>();
@@ -148,7 +156,7 @@ internal sealed class ScoreFormatter
                 leaders.Add(new LeaderView(playerName, Text(player, "score") ?? "-", thru));
             }
             if (leaders.Any(leader => leader.Score is not ("" or "-" or "--")))
-                result.Add(new TournamentView(name, Status(evt, competition), leaders));
+                result.Add(new TournamentView(name, Status(evt, competition), leaders) { EndDate = endDate });
         }
         return result;
     }
