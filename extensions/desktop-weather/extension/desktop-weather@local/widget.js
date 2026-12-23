@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {configPath, ensureConfigDirectory, loadSettings} from './settings.js';
 
 const REFRESH_SECONDS = 15 * 60;
+const RETRY_SECONDS = 30;
 
 export default class DesktopWeatherExtension extends Extension {
     enable() {
@@ -353,6 +354,9 @@ export default class DesktopWeatherExtension extends Extension {
     _refresh() {
         if (this._process)
             return;
+        if (this._retryId)
+            GLib.source_remove(this._retryId);
+        this._retryId = 0;
 
         try {
             const executable = GLib.build_filenamev([this.path, 'backend', 'DesktopWeather.Backend']);
@@ -399,8 +403,10 @@ export default class DesktopWeatherExtension extends Extension {
                     if (weather.alert)
                         this._notifyAlert(weather.alert.title, weather.alert.body);
                 } catch (error) {
-                    if (this._enabled && this._process === process)
+                    if (this._enabled && this._process === process) {
                         this._showError(error);
+                        this._scheduleRetry();
+                    }
                 } finally {
                     if (this._process === process)
                         this._process = null;
@@ -412,7 +418,18 @@ export default class DesktopWeatherExtension extends Extension {
                 this._process = null;
             }
             this._showError(error);
+            this._scheduleRetry();
         }
+    }
+
+    _scheduleRetry() {
+        if (!this._enabled || this._retryId)
+            return;
+        this._retryId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, RETRY_SECONDS, () => {
+            this._retryId = 0;
+            this._refresh();
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _notifyAlert(title, body) {
@@ -524,6 +541,9 @@ export default class DesktopWeatherExtension extends Extension {
         if (this._timerId)
             GLib.source_remove(this._timerId);
         this._timerId = 0;
+        if (this._retryId)
+            GLib.source_remove(this._retryId);
+        this._retryId = 0;
         if (this._process) {
             this._process.force_exit();
             this._process = null;

@@ -91,7 +91,11 @@ class Process {
         this.input = input;
         this.callback = callback;
     }
-    communicate_utf8_finish(result) { return [true, JSON.stringify(result), '']; }
+    communicate_utf8_finish(result) {
+        if (result instanceof Error)
+            throw result;
+        return [true, JSON.stringify(result), ''];
+    }
     get_successful() { return true; }
     force_exit() { this.killed = true; }
     complete(result) { this.callback(this, result); }
@@ -306,23 +310,43 @@ assert(JSON.parse(processes[1].input).sawDry, 'The next refresh must send the pr
 widget._process = null;
 processes[1].complete({...weatherView, temperature: 'outdated'});
 assert(widget._temperature.text === '10°F', 'A stale backend response must not update the widget');
-failCommunication = true;
 let refreshError = null;
 widget._showError = error => { refreshError = error; };
 widget._refresh();
-assert(refreshError?.message === 'Communication failed' && processes[2].killed && widget._process === null,
+processes[2].complete(new Error('Network unavailable'));
+assert(refreshError?.message === 'Network unavailable' && widget._process === null,
+    'An asynchronous backend failure must be reported and release the process');
+assert(widget._retryId && GLib.MainContext.default().find_source_by_id(widget._retryId),
+    'A failed update must schedule a retry');
+GLib.MainContext.default().find_source_by_id(widget._retryId).set_ready_time(0);
+GLib.MainContext.default().iteration(false);
+assert(processes.length === 4 && widget._process === processes[3] && !widget._retryId,
+    'The scheduled retry must start another backend');
+processes[3].complete({...weatherView, temperature: 'recovered'});
+assert(widget._temperature.text === 'recovered' && !widget._retryId,
+    'A successful retry must display weather without scheduling another retry');
+failCommunication = true;
+widget._refresh();
+assert(refreshError?.message === 'Communication failed' && processes[4].killed && widget._process === null,
     'A communication setup failure must stop the process and allow another refresh');
+const retryId = widget._retryId;
+assert(retryId, 'A subsequent failure must schedule a retry');
 failCommunication = false;
 widget._refresh();
+assert(!GLib.MainContext.default().find_source_by_id(retryId) && !widget._retryId,
+    'A refresh started before the retry must cancel the pending timer');
 let monitorCancelled = false;
 widget._settingsMonitor = {cancel: () => { monitorCancelled = true; }};
 const temperature = widget._temperature;
+widget._scheduleRetry();
+const disableRetryId = widget._retryId;
 widget.disable();
-assert(monitorCancelled && processes[3].killed && widget._forecastTargets.length === 0 &&
+assert(monitorCancelled && processes[5].killed && widget._forecastTargets.length === 0 &&
     widget._widget === null && widget._temperature === null && widget._hourly === null &&
-    widget._stats === null && widget._precipitationAlert === null,
+    widget._stats === null && widget._precipitationAlert === null &&
+    !GLib.MainContext.default().find_source_by_id(disableRetryId),
     'Disabling must stop the backend and release forecast actors and state');
-processes[3].complete({...weatherView, temperature: 'after disable'});
-assert(temperature.text === '10°F', 'A response after disable must not update the widget');
+processes[5].complete({...weatherView, temperature: 'after disable'});
+assert(temperature.text === 'recovered', 'A response after disable must not update the widget');
 
 print('Forecast widget checks passed');

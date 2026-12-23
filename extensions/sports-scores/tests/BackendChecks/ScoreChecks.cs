@@ -161,6 +161,38 @@ sealed class ScoreChecks
         }
         finally { Console.SetOut(oldOutput); }
 
+        var retryHandler = new SportsHandler(now) { FailBoard = true, FailPga = true };
+        using var retryClient = new HttpClient(retryHandler);
+        var retryController = new SportsController(retryClient, new SportsCommand(["Chicago Bears"], []), formatter);
+        using var retryOutput = new StringWriter();
+        try
+        {
+            Console.SetOut(retryOutput);
+            await retryController.RefreshAsync(true, CancellationToken.None);
+            Assert(ReadViews(retryOutput).Count(view => view!["error"]!.GetValue<bool>()) == 2,
+                "Initially unavailable NFL and PGA scoreboards must report errors.");
+            retryHandler.FailBoard = false;
+            retryHandler.FailPga = false;
+            retryHandler.FailSchedule = true;
+            retryOutput.GetStringBuilder().Clear();
+            await retryController.RefreshAsync(false, CancellationToken.None);
+            var retried = ReadViews(retryOutput);
+            Assert(retried.Length == 2 && !retried.Single(view => view!["league"]!.ToString() == "PGA")!["error"]!.GetValue<bool>() &&
+                retried.Single(view => view!["league"]!.ToString() == "NFL")!["error"]!.GetValue<bool>(),
+                "Failed leagues must retry, and a failed schedule must remain marked for retry.");
+            retryHandler.FailSchedule = false;
+            retryOutput.GetStringBuilder().Clear();
+            await retryController.RefreshAsync(false, CancellationToken.None);
+            retried = ReadViews(retryOutput);
+            Assert(retried.Length == 1 && retried[0]!["league"]!.ToString() == "NFL" &&
+                !retried[0]!["error"]!.GetValue<bool>() && retried[0]!["results"]!.AsArray().Count == 2,
+                "Only the failed schedule's league must retry and recover.");
+            retryOutput.GetStringBuilder().Clear();
+            await retryController.RefreshAsync(false, CancellationToken.None);
+            Assert(ReadViews(retryOutput).Length == 0, "Recovered leagues must resume their normal refresh schedule.");
+        }
+        finally { Console.SetOut(oldOutput); }
+
         var pgaClock = new MutableClock(now);
         var pgaHandler = new PgaHandler(now);
         using var pgaClient = new HttpClient(pgaHandler);
@@ -301,16 +333,22 @@ sealed class ScoreChecks
     {
         public int ScheduleRequests { get; private set; }
         public bool FailBoard { get; set; }
+        public bool FailPga { get; set; }
+        public bool FailSchedule { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path.Contains("/football/nfl/scoreboard") && FailBoard)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            if (path.Contains("/golf/pga/scoreboard") && FailPga)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             string json;
             if (path.EndsWith("/schedule"))
             {
                 ScheduleRequests++;
+                if (FailSchedule)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
                 var test = new ScoreChecks();
                 json = JsonSerializer.Serialize(new { events = new[] { test.Scheduled("next", now.AddDays(4), "pre") } });
             }

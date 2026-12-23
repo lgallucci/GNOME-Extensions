@@ -91,6 +91,8 @@ configuration file read by the .NET weather backend. If
 Weather requests send the configured location to Open-Meteo. Current
 conditions and forecasts are model-based rather than necessarily local observations.
 If an update fails, the last reading remains visible with an error status.
+Failed updates are retried every 30 seconds; successful updates return to the
+normal 15-minute schedule.
 Inspect details with `journalctl --user -b /usr/bin/gnome-shell`.
 The backend can also be run directly to diagnose configuration or network
 problems:

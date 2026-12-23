@@ -10,6 +10,7 @@ internal sealed class SportsController
     private readonly Dictionary<string, (DateTimeOffset Time, JsonNode Data)> _schedules = new();
     private readonly ConcurrentDictionary<string, List<GameView>> _games = new();
     private readonly ConcurrentDictionary<string, object> _results = new();
+    private readonly ConcurrentDictionary<string, byte> _failed = new();
     private readonly Dictionary<string, (GameView? Previous, GameView? Next)> _extras = new();
     private readonly Dictionary<string, LiveGame> _mlbLive = new();
     private readonly Dictionary<long, string> _lastPlays = new();
@@ -80,18 +81,23 @@ internal sealed class SportsController
         }
         await Task.WhenAll(new[] { "NFL", "MLB", "PGA" }.Select(async name =>
         {
-            if (!full && (name == "PGA" || !_games.TryGetValue(name, out var games) ||
+            if (!full && !_failed.ContainsKey(name) && (name == "PGA" || !_games.TryGetValue(name, out var games) ||
                 !games.Any(game => game.State == "in")))
                 return;
             try
             {
                 var view = await FetchLeagueAsync(name, cancellationToken);
                 _results[name] = view.Results!;
+                if (view.Error)
+                    _failed[name] = 0;
+                else
+                    _failed.TryRemove(name, out _);
                 Console.WriteLine(JsonSerializer.Serialize(view, _json));
             }
             catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException)
             {
                 Console.Error.WriteLine($"Sports Scores: {name} update failed: {ex.Message}");
+                _failed[name] = 0;
                 object? prior = _results.GetValueOrDefault(name);
                 if (prior is List<GameView> previous)
                     prior = previous.Where(game => game.State != "post" || _formatter.RecentFinal(game.Date)).ToList();
@@ -171,7 +177,7 @@ internal sealed class SportsController
         foreach (var extra in extras)
             if (extra.Next is not null && ids.Add(extra.Next.Id))
                 combined.Add(extra.Next);
-        return new LeagueView(name, combined, false);
+        return new LeagueView(name, combined, updates.Any(update => update.Value is null));
     }
 
     private async Task<JsonNode> GetScheduleAsync(string name, string sport, string team, CancellationToken cancellationToken)

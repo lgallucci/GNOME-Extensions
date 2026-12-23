@@ -30,6 +30,7 @@ hidden until data appears. PGA tournaments are hidden until they start and have 
 scores, and their results are removed two days after the event ends. Loading
 and update errors remain visible; if an update fails, any last
 successful result remains visible with an error.
+Failed league and schedule updates are retried every 30 seconds.
 Details are logged to `journalctl --user -b /usr/bin/gnome-shell`.
 Team logos are loaded from ESPN when available; a placeholder is shown if a
 logo is unavailable. Internet access is required. A long-lived .NET backend
