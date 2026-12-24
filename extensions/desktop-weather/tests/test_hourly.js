@@ -22,9 +22,12 @@ class Actor {
 
     connect(signal, callback) {
         this.handlers.set(signal, callback);
+        return signal;
     }
 
-    disconnect() {}
+    disconnect(signal) {
+        this.handlers.delete(signal);
+    }
 
     emit(signal) {
         this.handlers.get(signal)?.();
@@ -57,6 +60,10 @@ class Actor {
         return [this.x ?? 0, this.y ?? 0];
     }
 
+    get_transformed_size() {
+        return [this.width ?? 0, this.height ?? 0];
+    }
+
     get_preferred_width() {
         return [80, 80];
     }
@@ -82,6 +89,10 @@ const windowGroup = {
 };
 const layoutManager = {_backgroundGroup: background, primaryIndex: 0, primaryMonitor: {}, monitors: [{}],
     disconnect: () => {}};
+const tracked = new Set();
+layoutManager.trackChrome = actor => tracked.add(actor);
+layoutManager.untrackChrome = actor => tracked.delete(actor);
+let wayland = true;
 const processes = [];
 let failCommunication = false;
 class Process {
@@ -106,7 +117,7 @@ const gio = {
 };
 const Widget = new Function('Extension', 'St', 'Clutter', 'Gio', 'GLib', 'Meta', 'Main', 'global', source)(
     class {}, {BoxLayout: Actor, Label: Actor, Icon: Actor, Widget: Actor}, {ActorAlign: {CENTER: 0}}, gio, GLib,
-    {WindowType: {DESKTOP: 0}}, {layoutManager},
+    {WindowType: {DESKTOP: 0}, is_wayland_compositor: () => wayland}, {layoutManager},
     {
         window_group: windowGroup,
         display: {disconnect: () => {}},
@@ -121,6 +132,9 @@ widget._daily = new Actor();
 widget._hourlyTab = new Actor();
 widget._dailyTab = new Actor();
 widget._displaySignalIds = [];
+widget._inputRegions = [];
+widget._windowSignals = new Map();
+widget._controlsReady = false;
 widget._forecastTargets = [];
 widget._tooltip = new Actor({visible: false});
 widget._forecastMode = 'hourly';
@@ -169,6 +183,64 @@ widget._restackControls();
 assert(windowGroup.children.indexOf(background) < windowGroup.children.indexOf(widget._hourlyTab) &&
     windowGroup.children.indexOf(widget._dailyTab) < windowGroup.children.indexOf(application),
     'Controls must stay below applications when there is no desktop window');
+
+wayland = false;
+widget._controlsReady = true;
+Object.assign(widget._hourlyTab, {x: 0, y: 0, width: 20, height: 20, visible: true});
+Object.assign(widget._dailyTab, {x: 30, y: 0, width: 20, height: 20, visible: true});
+const frame = {x: 10, y: 0, width: 30, height: 20};
+const coveringWindow = new Actor({mapped: true, meta_window: {
+    get_window_type: () => 1,
+    get_frame_rect: () => frame,
+}});
+windowGroup.children = [background, desktop, coveringWindow, ...controls];
+widget._restackControls();
+const inputRects = () => [...tracked].map(({x, y, width, height}) => ({x, y, width, height}));
+assert(JSON.stringify(inputRects()) === JSON.stringify([
+    {x: 0, y: 0, width: 10, height: 20},
+    {x: 40, y: 0, width: 10, height: 20},
+]), 'X11 input must cover exposed parts of controls without intercepting application clicks');
+Object.assign(frame, {x: 5, y: 5, width: 10, height: 10});
+coveringWindow.emit('notify::allocation');
+assert(JSON.stringify(inputRects().slice(0, 4)) === JSON.stringify([
+    {x: 0, y: 0, width: 20, height: 5},
+    {x: 0, y: 15, width: 20, height: 5},
+    {x: 0, y: 5, width: 5, height: 10},
+    {x: 15, y: 5, width: 5, height: 10},
+]), 'A partially covered control must retain input on every exposed side');
+frame.x = 0;
+frame.y = 0;
+frame.width = 20;
+frame.height = 20;
+coveringWindow.emit('notify::allocation');
+assert(JSON.stringify(inputRects()) === JSON.stringify([{x: 30, y: 0, width: 20, height: 20}]),
+    'Moving a window must update the X11 input regions');
+coveringWindow.mapped = false;
+coveringWindow.emit('notify::mapped');
+assert(tracked.size === 2, 'Unmapping an application must restore input for both controls');
+widget._dailyTab.visible = false;
+widget._syncInputRegions();
+assert(tracked.size === 1, 'Hidden controls must not reserve an X11 input region');
+const icon = new Actor();
+widget._addForecastTarget(icon, 'hourly', 'Clear sky', 'weather-clear');
+const x11Target = widget._forecastTargets[0].actor;
+Object.assign(x11Target, {x: 60, y: 0, width: 10, height: 10});
+x11Target.emit('notify::allocation');
+assert(tracked.size === 2, 'Forecast hover targets must reserve an X11 input region');
+widget._setForecastMode('daily');
+assert(tracked.size === 1, 'Switching forecasts must remove hidden targets from the input region');
+widget._clearForecastTargets('hourly');
+widget._setForecastMode('hourly');
+widget._controlsReady = false;
+for (const proxy of widget._inputRegions) {
+    layoutManager.untrackChrome(proxy);
+    proxy.destroy();
+}
+widget._inputRegions = [];
+widget._windowSignals.clear();
+widget._dailyTab.visible = true;
+windowGroup.children = [background, application, ...controls];
+wayland = true;
 
 const hours = Array.from({length: 6}, (_, i) => ({
     time: `${String(i).padStart(2, '0')}:00`,
@@ -340,10 +412,17 @@ widget._settingsMonitor = {cancel: () => { monitorCancelled = true; }};
 const temperature = widget._temperature;
 widget._scheduleRetry();
 const disableRetryId = widget._retryId;
+wayland = false;
+widget._controlsReady = true;
+windowGroup.children[windowGroup.children.indexOf(application)] = coveringWindow;
+widget._restackControls();
+assert(tracked.size > 0 && coveringWindow.handlers.has('notify::allocation'),
+    'X11 input regions and window listeners must be active before disabling');
 widget.disable();
 assert(monitorCancelled && processes[5].killed && widget._forecastTargets.length === 0 &&
     widget._widget === null && widget._temperature === null && widget._hourly === null &&
     widget._stats === null && widget._precipitationAlert === null &&
+    tracked.size === 0 && coveringWindow.handlers.size === 0 &&
     !GLib.MainContext.default().find_source_by_id(disableRetryId),
     'Disabling must stop the backend and release forecast actors and state');
 processes[5].complete({...weatherView, temperature: 'after disable'});

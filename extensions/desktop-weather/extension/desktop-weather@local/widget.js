@@ -19,6 +19,9 @@ export default class DesktopWeatherExtension extends Extension {
         this._precipitationAlert = null;
         this._colorIcons = false;
         this._settingsInvalid = false;
+        this._inputRegions = [];
+        this._windowSignals = new Map();
+        this._controlsReady = false;
         try {
             this._settings = loadSettings();
             this._colorIcons = this._settings.colorIcons;
@@ -146,12 +149,15 @@ export default class DesktopWeatherExtension extends Extension {
         });
         this._hourlyTab.connect('clicked', () => this._setForecastMode('hourly'));
         this._dailyTab.connect('clicked', () => this._setForecastMode('daily'));
+        for (const actor of [this._hourlyTab, this._dailyTab])
+            actor.connect('notify::allocation', () => this._syncInputRegions());
         this._setForecastMode('hourly');
 
         // Keep the non-interactive widget with the wallpaper.
         Main.layoutManager._backgroundGroup.add_child(this._widget);
         for (const actor of [this._hourlyTab, this._dailyTab, this._tooltip])
             global.window_group.add_child(actor);
+        this._controlsReady = true;
         this._restackedId = global.display.connect('restacked', () => this._restackControls());
         this._windowMappedId = global.window_manager.connect_after('map', () => this._restackControls());
         this._displaySignalIds = ['in-fullscreen-changed', 'window-entered-monitor', 'window-left-monitor']
@@ -181,15 +187,30 @@ export default class DesktopWeatherExtension extends Extension {
 
     _restackControls() {
         let anchor = Main.layoutManager._backgroundGroup;
+        let foundApplication = false;
         for (const actor of global.window_group.get_children()) {
             const window = actor.meta_window;
-            if (!window || !actor.mapped)
+            if (!window)
                 continue;
-            // Zorin's Wayland desktop windows are tracked by its desktop-icons extension.
-            if (window.get_window_type() !== Meta.WindowType.DESKTOP &&
-                !window.customJS_ding?.keepAtBottom)
-                break;
-            anchor = actor;
+            const desktop = window.get_window_type() === Meta.WindowType.DESKTOP ||
+                window.customJS_ding?.keepAtBottom;
+            if (!desktop && !Meta.is_wayland_compositor() && !this._windowSignals.has(actor)) {
+                const update = () => this._syncInputRegions();
+                this._windowSignals.set(actor, [
+                    actor.connect('notify::allocation', update),
+                    actor.connect('notify::mapped', update),
+                    actor.connect('destroy', () => {
+                        this._windowSignals.delete(actor);
+                        this._syncInputRegions();
+                    }),
+                ]);
+            }
+            if (!actor.mapped)
+                continue;
+            if (!foundApplication && desktop)
+                anchor = actor;
+            else if (!desktop)
+                foundApplication = true;
         }
 
         const actors = [
@@ -199,6 +220,62 @@ export default class DesktopWeatherExtension extends Extension {
         for (const actor of actors) {
             global.window_group.set_child_above_sibling(actor, anchor);
             anchor = actor;
+        }
+        this._syncInputRegions();
+    }
+
+    _syncInputRegions() {
+        if (!this._controlsReady || Meta.is_wayland_compositor())
+            return;
+
+        const windows = [...this._windowSignals.keys()]
+            .filter(actor => actor.mapped)
+            .map(actor => actor.meta_window.get_frame_rect());
+        const controls = [this._hourlyTab, this._dailyTab,
+            ...this._forecastTargets.map(target => target.actor)];
+        const regions = [];
+        for (const actor of controls) {
+            if (!actor.visible)
+                continue;
+            const [x, y] = actor.get_transformed_position();
+            const [width, height] = actor.get_transformed_size();
+            if (width <= 0 || height <= 0)
+                continue;
+            let remaining = [{x, y, width, height}];
+            for (const window of windows) {
+                remaining = remaining.flatMap(rect => {
+                    const left = Math.max(rect.x, window.x);
+                    const top = Math.max(rect.y, window.y);
+                    const right = Math.min(rect.x + rect.width, window.x + window.width);
+                    const bottom = Math.min(rect.y + rect.height, window.y + window.height);
+                    if (left >= right || top >= bottom)
+                        return [rect];
+                    return [
+                        {x: rect.x, y: rect.y, width: rect.width, height: top - rect.y},
+                        {x: rect.x, y: bottom, width: rect.width, height: rect.y + rect.height - bottom},
+                        {x: rect.x, y: top, width: left - rect.x, height: bottom - top},
+                        {x: right, y: top, width: rect.x + rect.width - right, height: bottom - top},
+                    ].filter(part => part.width > 0 && part.height > 0);
+                });
+            }
+            regions.push(...remaining);
+        }
+
+        // X11 routes input through the shell only within its tracked chrome regions.
+        while (this._inputRegions.length < regions.length) {
+            const proxy = new St.Widget();
+            global.window_group.add_child(proxy);
+            Main.layoutManager.trackChrome(proxy);
+            this._inputRegions.push(proxy);
+        }
+        while (this._inputRegions.length > regions.length) {
+            const proxy = this._inputRegions.pop();
+            Main.layoutManager.untrackChrome(proxy);
+            proxy.destroy();
+        }
+        for (const [index, region] of regions.entries()) {
+            this._inputRegions[index].set_position(region.x, region.y);
+            this._inputRegions[index].set_size(region.width, region.height);
         }
     }
 
@@ -234,6 +311,7 @@ export default class DesktopWeatherExtension extends Extension {
         }
         if (this._tooltipTarget)
             this._positionTooltip(this._tooltipTarget);
+        this._syncInputRegions();
     }
 
     _setForecastMode(mode) {
@@ -247,6 +325,7 @@ export default class DesktopWeatherExtension extends Extension {
             `desktop-weather-forecast-tab${mode === 'hourly' ? ' selected' : ''}`);
         this._dailyTab.set_style_class_name(
             `desktop-weather-forecast-tab${mode === 'daily' ? ' selected' : ''}`);
+        this._syncInputRegions();
     }
 
     _targetShown(mode) {
@@ -290,6 +369,7 @@ export default class DesktopWeatherExtension extends Extension {
         const target = {icon, actor, mode, conditions, iconName};
         this._forecastTargets.push(target);
         global.window_group.add_child(actor);
+        actor.connect('notify::allocation', () => this._syncInputRegions());
         icon.connect('notify::allocation', () => this._position());
         actor.connect('notify::hover', () => {
             if (actor.hover && actor.visible) {
@@ -310,6 +390,7 @@ export default class DesktopWeatherExtension extends Extension {
         this._forecastTargets = this._forecastTargets.filter(target => target.mode !== mode);
         for (const target of removed)
             target.actor.destroy();
+        this._syncInputRegions();
     }
 
     _watchSettings() {
@@ -532,6 +613,7 @@ export default class DesktopWeatherExtension extends Extension {
 
     disable() {
         this._enabled = false;
+        this._controlsReady = false;
         if (this._settingsMonitor)
             this._settingsMonitor.cancel();
         this._settingsMonitor = null;
@@ -554,6 +636,16 @@ export default class DesktopWeatherExtension extends Extension {
         for (const id of this._displaySignalIds)
             global.display.disconnect(id);
         global.window_manager.disconnect(this._windowMappedId);
+        for (const [actor, signals] of this._windowSignals) {
+            for (const signal of signals)
+                actor.disconnect(signal);
+        }
+        this._windowSignals.clear();
+        for (const proxy of this._inputRegions) {
+            Main.layoutManager.untrackChrome(proxy);
+            proxy.destroy();
+        }
+        this._inputRegions = [];
         this._widget.disconnect(this._allocationChangedId);
         for (const target of this._forecastTargets)
             target.actor.destroy();

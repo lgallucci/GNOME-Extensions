@@ -12,6 +12,8 @@ controls and forecast icons pass through to the desktop.
 Daily forecast tooltips include expected snowfall totals; the current-weather
 tooltip shows today's expected snowfall total.
 Application windows cover the widget and its controls.
+On X11, exposed portions of controls remain interactive when an application
+window partially overlaps them.
 Control stacking relies on GNOME Shell internals and Zorin desktop icons'
 private window metadata; other desktop configurations may behave differently.
 
